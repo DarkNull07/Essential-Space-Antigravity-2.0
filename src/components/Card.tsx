@@ -438,7 +438,7 @@ function Card({ card, categories = [], onDelete, onCardUpdate, onCardCreated, is
                             handleToggleTextLineChecklist(card.id, idx);
                           }}
                           className={`w-4 h-4 border-2 border-foreground flex items-center justify-center transition-all ${
-                            checked ? "bg-accent text-white border-accent" : "bg-background"
+                            checked ? "bg-accent text-accent-foreground border-accent" : "bg-background"
                           }`}
                         >
                           {checked && <Check className="w-3 h-3 stroke-[3px]" />}
@@ -489,7 +489,7 @@ function Card({ card, categories = [], onDelete, onCardUpdate, onCardCreated, is
                             navigator.clipboard.writeText(cleanText);
                           }}
                           data-no-dnd="true"
-                          className="px-2 py-0.5 border border-black bg-background hover:bg-accent hover:text-white text-[9px] uppercase font-bold transition-colors cursor-pointer"
+                          className="px-2 py-0.5 border border-black bg-background hover:bg-accent hover:text-accent-foreground text-[9px] uppercase font-bold transition-colors cursor-pointer"
                         >
                           [ COPY ]
                         </button>
@@ -636,7 +636,7 @@ function Card({ card, categories = [], onDelete, onCardUpdate, onCardCreated, is
                     >
                       <div
                         className={`w-4 h-4 shrink-0 border-2 border-foreground flex items-center justify-center transition-all ${
-                          item.checked ? "bg-accent text-white border-accent" : "bg-background"
+                          item.checked ? "bg-accent text-accent-foreground border-accent" : "bg-background"
                         }`}
                       >
                         {item.checked && <Check className="w-3 h-3 stroke-[3px]" />}
@@ -663,7 +663,7 @@ function Card({ card, categories = [], onDelete, onCardUpdate, onCardCreated, is
               />
               <button
                 type="submit"
-                className="bg-accent hover:bg-[#E04B28] text-white border-2 border-foreground px-2.5 font-display font-bold text-[9px] uppercase tracking-wider shadow-[1px_1px_0px_0px_var(--foreground)] hover:-translate-x-[0.5px] hover:-translate-y-[0.5px] hover:shadow-[1.5px_1.5px_0px_0px_var(--foreground)] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none transition-all flex items-center justify-center h-7 cursor-pointer"
+                className="bg-accent hover:bg-accent-hover text-accent-foreground border-2 border-foreground px-2.5 font-display font-bold text-[9px] uppercase tracking-wider shadow-[1px_1px_0px_0px_var(--foreground)] hover:-translate-x-[0.5px] hover:-translate-y-[0.5px] hover:shadow-[1.5px_1.5px_0px_0px_var(--foreground)] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none transition-all flex items-center justify-center h-7 cursor-pointer"
               >
                 ADD
               </button>
@@ -719,7 +719,7 @@ function Card({ card, categories = [], onDelete, onCardUpdate, onCardCreated, is
               <button
                 onClick={handleCopyKey}
                 className={`flex-1 border-2 border-foreground h-8 font-mono text-[9px] uppercase tracking-wider transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-[1px_1px_0px_0px_var(--foreground)] hover:-translate-x-[0.5px] hover:-translate-y-[0.5px] hover:shadow-[1.5px_1.5px_0px_0px_var(--foreground)] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none font-bold ${
-                  copied ? "bg-emerald-500 text-white border-emerald-600 shadow-none translate-x-[0.5px] translate-y-[0.5px]" : "bg-accent hover:bg-[#E04B28] text-white"
+                  copied ? "bg-emerald-500 text-white border-emerald-600 shadow-none translate-x-[0.5px] translate-y-[0.5px]" : "bg-accent hover:bg-accent-hover text-accent-foreground"
                 }`}
               >
                 {copied ? (
@@ -747,7 +747,7 @@ function Card({ card, categories = [], onDelete, onCardUpdate, onCardCreated, is
           e.stopPropagation();
           setIsNotepadOpen(true);
         }}
-        className="absolute bottom-2 right-[40px] bg-background hover:bg-accent text-foreground hover:text-white border-2 border-foreground p-1.5 transition-all opacity-100 sm:opacity-0 sm:group-hover:opacity-100 shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none cursor-pointer"
+        className="absolute bottom-2 right-[40px] bg-background hover:bg-accent text-foreground hover:text-accent-foreground border-2 border-foreground p-1.5 transition-all opacity-100 sm:opacity-0 sm:group-hover:opacity-100 shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none cursor-pointer"
         title="Card Options & Details"
       >
         <Pencil className="w-3.5 h-3.5" />
@@ -756,7 +756,7 @@ function Card({ card, categories = [], onDelete, onCardUpdate, onCardCreated, is
       {(card.type === "TEXT" || card.type === "FILE") && (
         <button
           onClick={handleDownloadTxt}
-          className="absolute bottom-2 right-[72px] bg-background hover:bg-accent text-foreground hover:text-white border-2 border-foreground p-1.5 transition-all opacity-100 sm:opacity-0 sm:group-hover:opacity-100 shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none cursor-pointer"
+          className="absolute bottom-2 right-[72px] bg-background hover:bg-accent text-foreground hover:text-accent-foreground border-2 border-foreground p-1.5 transition-all opacity-100 sm:opacity-0 sm:group-hover:opacity-100 shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none cursor-pointer"
           title="Download as .txt"
         >
           <Download className="w-3.5 h-3.5" />
@@ -765,7 +765,7 @@ function Card({ card, categories = [], onDelete, onCardUpdate, onCardCreated, is
 
       <button
         onClick={handleDelete}
-        className="absolute bottom-2 right-[8px] bg-background hover:bg-accent text-foreground hover:text-white border-2 border-foreground p-1.5 transition-all opacity-100 sm:opacity-0 sm:group-hover:opacity-100 shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none cursor-pointer"
+        className="absolute bottom-2 right-[8px] bg-background hover:bg-accent text-foreground hover:text-accent-foreground border-2 border-foreground p-1.5 transition-all opacity-100 sm:opacity-0 sm:group-hover:opacity-100 shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none cursor-pointer"
         title="Delete Card"
       >
         <Trash2 className="w-3.5 h-3.5" />

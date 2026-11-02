@@ -19,7 +19,7 @@ import {
   SortableContext,
   sortableKeyboardCoordinates,
 } from "@dnd-kit/sortable";
-import { Plus, Link2, Type, FileText, ArrowRight, Loader2, User, LogOut, Palette, Sun, Moon, Download, Upload, Pencil, CheckSquare, Key } from "lucide-react";
+import { Plus, Link2, Type, FileText, ArrowRight, Loader2, User, LogOut, Palette, Sun, Moon, Download, Upload, Pencil, CheckSquare, Key, Search, X } from "lucide-react";
 import { restrictToWindowEdges } from "@dnd-kit/modifiers";
 import Card from "./Card";
 import { createCard, updateCardsOrder, updateCard, updateUserTheme, deleteUserAccount, renameCategory, getLiveStorageMetrics, createCategory, importUserData } from "@/app/actions";
@@ -133,6 +133,41 @@ export default function Canvas({
     })
     .sort((a, b) => a.order - b.order);
 
+  const [searchQuery, setSearchQuery] = useState("");
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const isSearching = normalizedQuery.length > 0;
+
+  // Search runs over the current view only. Image/file content is a data URL,
+  // so those cards match on title (filename) alone.
+  const visibleCards = isSearching
+    ? filteredCards.filter((c) => {
+        const haystack = [
+          c.title,
+          c.type === "IMAGE" || c.type === "FILE" ? null : c.content,
+          c.metadata?.domain,
+          ...(Array.isArray(c.metadata?.items) ? c.metadata.items.map((i: { text?: string }) => i.text) : []),
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        return haystack.includes(normalizedQuery);
+      })
+    : filteredCards;
+
+  // "/" focuses search from anywhere outside a text field; Escape clears it.
+  useEffect(() => {
+    const handleSlash = (e: KeyboardEvent) => {
+      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
+      const el = document.activeElement as HTMLElement | null;
+      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return;
+      e.preventDefault();
+      searchInputRef.current?.focus();
+    };
+    window.addEventListener("keydown", handleSlash);
+    return () => window.removeEventListener("keydown", handleSlash);
+  }, []);
+
   const [activeId, setActiveId] = useState<string | null>(null);
 
   const [liveStorageMB, setLiveStorageMB] = useState<number | null>(null);
@@ -168,6 +203,10 @@ export default function Canvas({
     setCreatingSub(false);
   }, [activeCategory?.id]);
 
+  useEffect(() => {
+    setSearchQuery("");
+  }, [activeCategory?.id, activeSubcategoryId]);
+
   const handleRenameCategorySubmit = async (e?: React.FormEvent | Event) => {
     if (e) e.preventDefault();
     if (!activeCategory || renaming) return;
@@ -176,13 +215,15 @@ export default function Canvas({
 
     // Optimistically update the category name in the parent state before awaiting
     const prevCategories = categories;
+    const targetId = activeSubcategoryId ?? activeCategory.id;
     setRenaming(true);
+    onCategoriesChange(categories.map((c) => (c.id === targetId ? { ...c, name: trimmed } : c)));
+    setIsRenameModalOpen(false);
     try {
-      const targetId = activeSubcategoryId ?? activeCategory.id;
       await renameCategory(targetId, trimmed);
-      setIsRenameModalOpen(false);
     } catch (err) {
       console.error("Failed to rename category:", err);
+      onCategoriesChange(prevCategories);
       await confirm({ title: "Rename Failed", message: "Failed to rename category. Please make sure the name is unique.", confirmLabel: "OK", mode: "alert" });
     } finally {
       setRenaming(false);
@@ -856,7 +897,7 @@ export default function Canvas({
   };
 
   return (
-    <div className="flex-1 flex flex-col min-h-screen lg:h-screen relative p-3 sm:p-6 space-y-4 sm:space-y-6 overflow-y-auto bg-background bg-canvas-grid selection:bg-accent selection:text-white">
+    <div className="flex-1 flex flex-col min-h-screen lg:h-screen relative p-3 sm:p-6 space-y-4 sm:space-y-6 overflow-y-auto bg-background bg-canvas-grid selection:bg-accent selection:text-accent-foreground">
       {/* Drag Border Outline Overlay */}
       {isDragActive && (
         <div
@@ -1039,17 +1080,17 @@ export default function Canvas({
                   </span>
 
                   <div className="flex flex-col gap-1.5 w-full my-3">
-                    <div className="flex items-center justify-between w-full text-[10px] font-mono uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
+                    <div className="flex items-center justify-between w-full text-[10px] font-mono uppercase tracking-wider text-muted-foreground">
                       <span>STORAGE // {realMB.toFixed(2)} MB OF {maxStorageMB.toFixed(2)} MB</span>
                       <span>{storagePercentage}%</span>
                     </div>
-                    <div className="w-full h-4 border-2 border-black dark:border-white bg-zinc-100 dark:bg-zinc-900 rounded-none overflow-hidden relative shadow-[1px_1px_0px_0px_rgba(0,0,0,1)] dark:shadow-[1px_1px_0px_0px_rgba(255,255,255,1)]">
+                    <div className="w-full h-4 border-2 border-foreground bg-muted rounded-none overflow-hidden relative shadow-[1px_1px_0px_0px_var(--foreground)]">
                       <div
-                        className="h-full bg-[#ff4500] dark:bg-[#ff551a] border-r-2 border-black dark:border-white transition-all duration-300"
+                        className="h-full bg-accent border-r-2 border-foreground transition-all duration-300"
                         style={{ width: `${storagePercentage}%` }}
                       />
                     </div>
-                    <div className="w-full border-t border-dashed border-zinc-300 dark:border-zinc-700 mt-2.5" />
+                    <div className="w-full border-t border-dashed border-foreground/20 mt-2.5" />
                   </div>
 
                   <div className="grid grid-cols-1 gap-2 pt-1">
@@ -1095,7 +1136,7 @@ export default function Canvas({
           {/* End Session Button */}
           <button
             onClick={handleLogout}
-            className="h-10 bg-muted hover:bg-accent hover:text-white text-foreground border-2 border-foreground shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none font-mono text-[10px] uppercase px-3 flex items-center gap-1.5 transition-all cursor-pointer font-bold select-none"
+            className="h-10 bg-muted hover:bg-accent hover:text-accent-foreground text-foreground border-2 border-foreground shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none font-mono text-[10px] uppercase px-3 flex items-center gap-1.5 transition-all cursor-pointer font-bold select-none"
           >
             <LogOut className="w-3.5 h-3.5" />
             End Session
@@ -1224,7 +1265,7 @@ export default function Canvas({
                   <button
                     type="submit"
                     disabled={submitting}
-                    className="bg-accent hover:bg-[#E04B28] text-white border-2 border-foreground px-4 py-2 font-display font-bold text-xs uppercase tracking-widest shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none transition-all flex items-center gap-1.5 cursor-pointer h-10 flex-shrink-0"
+                    className="bg-accent hover:bg-accent-hover text-accent-foreground border-2 border-foreground px-4 py-2 font-display font-bold text-xs uppercase tracking-widest shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none transition-all flex items-center gap-1.5 cursor-pointer h-10 flex-shrink-0"
                   >
                     {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowRight className="w-3.5 h-3.5" />}
                     COMMIT
@@ -1249,7 +1290,7 @@ export default function Canvas({
             onClick={() => setActiveSubcategoryId(null)}
             className={`px-3 py-1.5 border-2 border-foreground font-mono text-[10px] uppercase font-bold transition-all cursor-pointer ${
               activeSubcategoryId === null
-                ? "bg-accent text-white shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none"
+                ? "bg-accent text-accent-foreground shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none"
                 : "bg-card hover:bg-muted text-foreground shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none"
             }`}
           >
@@ -1271,7 +1312,7 @@ export default function Canvas({
                   onClick={() => setActiveSubcategoryId(sub.id)}
                   className={`px-3 py-1.5 border-2 border-foreground font-mono text-[10px] uppercase font-bold transition-all cursor-pointer ${
                     activeSubcategoryId === sub.id
-                      ? "bg-accent text-white shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none"
+                      ? "bg-accent text-accent-foreground shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none"
                       : "bg-card hover:bg-muted text-foreground shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none"
                   }`}
                 >
@@ -1303,7 +1344,7 @@ export default function Canvas({
                 <button
                   type="submit"
                   disabled={creatingSub}
-                  className="bg-accent text-white border-2 border-foreground px-3 py-1.5 shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none transition-all flex items-center justify-center cursor-pointer h-10"
+                  className="bg-accent text-accent-foreground border-2 border-foreground px-3 py-1.5 shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none transition-all flex items-center justify-center cursor-pointer h-10"
                 >
                   {creatingSub ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
                 </button>
@@ -1335,21 +1376,86 @@ export default function Canvas({
         </motion.div>
       )}
 
+      {/* Search Bar */}
+      {(filteredCards.length > 0 || isSearching) && (
+        <motion.div
+          custom={4}
+          initial="hidden"
+          animate="visible"
+          variants={fadeUpVariant}
+          className="flex items-center gap-3"
+        >
+          <div className="relative flex-grow max-w-xl">
+            <Search className="w-3.5 h-3.5 text-accent absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              role="searchbox"
+              aria-label="Search cards in this view"
+              placeholder="SEARCH THIS VIEW"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.stopPropagation();
+                  setSearchQuery("");
+                  e.currentTarget.blur();
+                }
+              }}
+              className="w-full h-10 bg-card border-2 border-foreground pl-9 pr-10 font-mono text-[11px] uppercase tracking-wider shadow-[2px_2px_0px_0px_var(--foreground)] focus:outline-none placeholder:text-foreground/50"
+            />
+            {isSearching ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery("");
+                  searchInputRef.current?.focus();
+                }}
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-muted-foreground hover:text-accent cursor-pointer"
+                aria-label="Clear search"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            ) : (
+              <kbd className="hidden sm:block absolute right-2.5 top-1/2 -translate-y-1/2 font-mono text-[9px] text-muted-foreground border border-foreground/20 px-1.5 py-0.5 pointer-events-none">
+                /
+              </kbd>
+            )}
+          </div>
+          {isSearching && (
+            <span className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground shrink-0" aria-live="polite">
+              {visibleCards.length} / {filteredCards.length} MATCH
+            </span>
+          )}
+        </motion.div>
+      )}
+
       {/* Grid Canvas Sortable Section */}
       <motion.section
-        custom={4}
+        custom={5}
         initial="hidden"
         animate="visible"
         variants={fadeUpVariant}
         className="flex-grow"
       >
-        {filteredCards.length > 0 ? (
+        {isSearching && visibleCards.length === 0 ? (
+          <div className="flex flex-col items-center justify-center border-4 border-dashed border-foreground/10 bg-muted/30 py-16 px-6 text-center space-y-2">
+            <h3 className="font-display font-bold uppercase tracking-wider text-sm">
+              NO MATCHES
+            </h3>
+            <p className="font-mono text-[9px] text-muted-foreground uppercase max-w-xs leading-relaxed mx-auto break-words">
+              Nothing in this view matches &ldquo;{searchQuery.trim()}&rdquo;. Press Esc to clear.
+            </p>
+          </div>
+        ) : filteredCards.length > 0 ? (
           (() => {
             const activeCard = mounted ? cards.find((c) => String(c.id) === activeId) : undefined;
 
             // SSR / pre-hydration: render a plain grid without dnd wrappers to avoid
             // dnd-kit hydration mismatches and to ship card HTML in the initial document.
-            if (!mounted || activeCategory === null) {
+            // Also used while searching: reordering a filtered subset would rewrite
+            // the order indexes of the hidden cards.
+            if (!mounted || activeCategory === null || isSearching) {
               return (
                 <div
                   style={{
@@ -1361,7 +1467,7 @@ export default function Canvas({
                     alignItems: "start",
                   }}
                 >
-                   {filteredCards.map((card) => (
+                   {visibleCards.map((card) => (
                       <Card
                         key={card.id}
                         card={card}
@@ -1491,7 +1597,7 @@ export default function Canvas({
                 <button
                   type="submit"
                   disabled={renaming || !renameName.trim()}
-                  className="px-4 py-2 border-2 border-foreground bg-accent text-white font-mono text-[10px] uppercase font-bold shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none transition-all flex items-center gap-1.5 cursor-pointer"
+                  className="px-4 py-2 border-2 border-foreground bg-accent text-accent-foreground font-mono text-[10px] uppercase font-bold shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none transition-all flex items-center gap-1.5 cursor-pointer"
                 >
                   {renaming ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : "Save"}
                 </button>

@@ -237,7 +237,7 @@ export default function LoginPage() {
   };
 
   return (
-    <main className="min-h-screen bg-background flex flex-col justify-between p-6 sm:p-8 md:p-12 text-foreground selection:bg-accent selection:text-white">
+    <main className="min-h-screen bg-background flex flex-col justify-between p-6 sm:p-8 md:p-12 text-foreground selection:bg-accent selection:text-accent-foreground">
       {/* Top Navigation Header */}
       <header className="flex justify-between items-center border-b border-foreground pb-5">
         <div className="flex items-center space-x-3.5">
@@ -456,7 +456,7 @@ export default function LoginPage() {
                         setAuthView('forgot');
                         setMessage(null);
                       }}
-                      className="text-[#ff4500] hover:underline font-mono text-[11px] font-bold uppercase tracking-wider"
+                      className="text-accent hover:underline font-mono text-[11px] font-bold uppercase tracking-wider"
                     >
                       Forgot Password?
                     </a>
@@ -485,7 +485,7 @@ export default function LoginPage() {
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full bg-accent hover:bg-[#E04B28] text-white border-2 border-foreground shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none py-3.5 px-4 font-display font-bold text-sm tracking-widest uppercase transition-all flex items-center justify-center disabled:opacity-50 cursor-pointer"
+                className="w-full bg-accent hover:bg-accent-hover text-accent-foreground border-2 border-foreground shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none py-3.5 px-4 font-display font-bold text-sm tracking-widest uppercase transition-all flex items-center justify-center disabled:opacity-50 cursor-pointer"
               >
                 {authView === 'signup'
                   ? (loading ? "Creating Account..." : "Create Account")
@@ -515,7 +515,7 @@ export default function LoginPage() {
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full bg-accent hover:bg-[#E04B28] text-white border-2 border-foreground shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none py-3.5 px-4 font-display font-bold text-sm tracking-widest uppercase transition-all flex items-center justify-center disabled:opacity-50 cursor-pointer"
+                className="w-full bg-accent hover:bg-accent-hover text-accent-foreground border-2 border-foreground shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none py-3.5 px-4 font-display font-bold text-sm tracking-widest uppercase transition-all flex items-center justify-center disabled:opacity-50 cursor-pointer"
               >
                 {loading ? "SENDING..." : "SEND RESET INSTRUCTIONS"}
               </button>
@@ -572,7 +572,7 @@ export default function LoginPage() {
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full bg-accent hover:bg-[#E04B28] text-white border-2 border-foreground shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none py-3.5 px-4 font-display font-bold text-sm tracking-widest uppercase transition-all flex items-center justify-center disabled:opacity-50 cursor-pointer"
+                className="w-full bg-accent hover:bg-accent-hover text-accent-foreground border-2 border-foreground shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none py-3.5 px-4 font-display font-bold text-sm tracking-widest uppercase transition-all flex items-center justify-center disabled:opacity-50 cursor-pointer"
               >
                 {loading ? "UPDATING..." : "UPDATE PASSWORD"}
               </button>
@@ -759,7 +759,7 @@ export default function LoginPage() {
             </div>
             <button
               onClick={() => setSystemNotice((prev) => ({ ...prev, open: false }))}
-              className="self-end m-4 px-4 py-1.5 border-2 border-foreground bg-accent text-white font-mono text-xs font-bold rounded-none uppercase shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none transition-all cursor-pointer"
+              className="self-end m-4 px-4 py-1.5 border-2 border-foreground bg-accent text-accent-foreground font-mono text-xs font-bold rounded-none uppercase shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none transition-all cursor-pointer"
             >
               Close
             </button>

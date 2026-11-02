@@ -49,7 +49,7 @@ export default function CategoryPicker({
         <button
           type="button"
           onClick={() => onSelect(null)}
-          className="w-full text-left p-2 border-2 border-foreground bg-background hover:bg-accent hover:text-white transition-all cursor-pointer font-bold flex items-center space-x-2 shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none"
+          className="w-full text-left p-2 border-2 border-foreground bg-background hover:bg-accent hover:text-accent-foreground transition-all cursor-pointer font-bold flex items-center space-x-2 shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none"
         >
           <FolderOpen className="w-3.5 h-3.5 shrink-0" />
           <span>[INBOX / UNCATEGORIZED]</span>
@@ -76,7 +76,7 @@ export default function CategoryPicker({
                   key={sub.id}
                   type="button"
                   onClick={() => onSelect(sub.id)}
-                  className="w-full text-left p-2 border-2 border-foreground bg-background hover:bg-accent hover:text-white transition-all cursor-pointer flex items-center space-x-2 ml-4 w-[calc(100%-1rem)] font-medium shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none"
+                  className="w-full text-left p-2 border-2 border-foreground bg-background hover:bg-accent hover:text-accent-foreground transition-all cursor-pointer flex items-center space-x-2 ml-4 w-[calc(100%-1rem)] font-medium shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none"
                 >
                   <ChevronRight className="w-3 h-3 shrink-0 text-accent" />
                   <span className="uppercase truncate">{sub.name}</span>

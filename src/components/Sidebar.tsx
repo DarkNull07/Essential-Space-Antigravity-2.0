@@ -83,7 +83,7 @@ function SortableCategoryItem({
       <div
         className={`border-2 border-foreground p-3 flex justify-between items-center transition-all ${
           isActive
-            ? "bg-accent text-white shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none"
+            ? "bg-accent text-accent-foreground shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none"
             : "bg-card hover:bg-muted text-foreground shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none"
         }`}
       >
@@ -106,7 +106,7 @@ function SortableCategoryItem({
           <span
             className={`font-mono text-[9px] px-1.5 py-0.5 border shrink-0 ${
               isActive
-                ? "bg-white/20 border-white/20 text-white"
+                ? "bg-accent-foreground/20 border-accent-foreground/20 text-accent-foreground"
                 : "bg-muted border-foreground/10 text-muted-foreground"
             }`}
           >
@@ -125,7 +125,7 @@ function SortableCategoryItem({
           }}
           className={`p-1 border border-transparent transition-all rounded ${
             isActive
-              ? "hover:bg-white/20 hover:border-white text-white"
+              ? "hover:bg-accent-foreground/20 hover:border-accent-foreground text-accent-foreground"
               : "hover:bg-accent/10 hover:border-accent text-muted-foreground hover:text-accent"
           }`}
         >
@@ -337,7 +337,7 @@ export default function Sidebar({
           <span
             className={`font-mono text-[9px] px-1.5 py-0.5 border ${
               activeCategoryId === null
-                ? "bg-white/20 border-white/20 text-white"
+                ? "bg-background/20 border-background/20 text-background"
                 : "bg-muted border-foreground/10 text-muted-foreground"
             }`}
           >
@@ -439,7 +439,7 @@ export default function Sidebar({
           <button
             type="submit"
             disabled={addingCat}
-            className="bg-accent text-white border-2 border-foreground p-2.5 shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none transition-all flex items-center justify-center cursor-pointer"
+            className="bg-accent text-accent-foreground border-2 border-foreground p-2.5 shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none transition-all flex items-center justify-center cursor-pointer"
           >
             {addingCat ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
           </button>

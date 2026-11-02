@@ -108,7 +108,7 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
               )}
               <button
                 onClick={handleConfirm}
-                className="font-mono text-xs uppercase border-2 border-foreground bg-accent text-white px-4 py-2.5 font-bold hover:bg-[#E04B28] shadow-[2px_2px_0px_0px_var(--foreground,#000)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground,#000)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none transition-all cursor-pointer"
+                className="font-mono text-xs uppercase border-2 border-foreground bg-accent text-accent-foreground px-4 py-2.5 font-bold hover:bg-accent-hover shadow-[2px_2px_0px_0px_var(--foreground,#000)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground,#000)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none transition-all cursor-pointer"
               >
                 {current.options.confirmLabel || "Confirm"}
               </button>

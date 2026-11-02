@@ -47,7 +47,7 @@ export default async function RootLayout({
   const theme = user?.theme || user?.selectedTheme || "light-gold";
 
   return (
-    <html lang="en" className={`${syne.variable} ${dmSans.variable} ${jetbrainsMono.variable}`} data-theme={theme}>
+    <html lang="en" className={`${syne.variable} ${dmSans.variable} ${jetbrainsMono.variable}${theme.startsWith("dark-") ? " dark" : ""}`} data-theme={theme}>
       <body className="antialiased bg-background text-foreground font-sans">
         <PHProvider>
           {children}
