@@ -121,9 +121,10 @@ function Card({ card, categories = [], onDelete, onCardUpdate, onCardCreated, is
 
     pendingRequests.current += 1;
     try {
-      unwrap(await updateCard(card.id, card.content, card.title, {
-        ...card.metadata,
-        items: updatedItems,
+      unwrap(await updateCard(card.id, {
+        content: card.content,
+        title: card.title,
+        metadata: { ...card.metadata, items: updatedItems },
       }));
     } catch (err) {
       console.error("Failed to toggle checklist item:", err);
@@ -149,7 +150,7 @@ function Card({ card, categories = [], onDelete, onCardUpdate, onCardCreated, is
     setLocalContent(newContent);
 
     const updateCardContentAction = async (id: string, content: string) =>
-      unwrap(await updateCard(id, content, card.title, card.metadata));
+      unwrap(await updateCard(id, { content, title: card.title, metadata: card.metadata }));
 
     updateCardContentAction(cardId, newContent).catch((err) => {
       console.error("Failed to toggle inline checklist line silently:", err);
@@ -174,9 +175,10 @@ function Card({ card, categories = [], onDelete, onCardUpdate, onCardCreated, is
 
     pendingRequests.current += 1;
     try {
-      unwrap(await updateCard(card.id, card.content, card.title, {
-        ...card.metadata,
-        items: updatedItems,
+      unwrap(await updateCard(card.id, {
+        content: card.content,
+        title: card.title,
+        metadata: { ...card.metadata, items: updatedItems },
       }));
     } catch (err) {
       console.error("Failed to add checklist item:", err);
@@ -284,7 +286,7 @@ function Card({ card, categories = [], onDelete, onCardUpdate, onCardCreated, is
       };
       onCardUpdate?.(optimisticCard);
       setLocalContent(optimisticCard.content);
-      const saved = unwrap(await updateCard(card.id, contentToSave, title.trim() || null, newMetadata));
+      const saved = unwrap(await updateCard(card.id, { content: contentToSave, title: title.trim() || null, metadata: newMetadata }));
       // Server returns the canonical card (e.g. a fresh URL for edited files).
       onCardUpdate?.(saved);
       setLocalContent(saved.content);
@@ -307,7 +309,7 @@ function Card({ card, categories = [], onDelete, onCardUpdate, onCardCreated, is
     // Optimistic update — show new title immediately
     onCardUpdate?.({ ...card, title: newTitle.trim() || null });
     try {
-      unwrap(await updateCard(card.id, card.content, newTitle.trim() || null, card.metadata));
+      unwrap(await updateCard(card.id, { content: card.content, title: newTitle.trim() || null, metadata: card.metadata }));
       setIsLightboxOpen(false);
     } catch (err) {
       console.error("Failed to save lightbox title:", err);

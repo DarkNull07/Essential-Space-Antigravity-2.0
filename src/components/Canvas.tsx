@@ -488,7 +488,7 @@ export default function Canvas({
       try {
         const prepared = await prepareUpload(file, nameFor?.(file, i));
         const created = unwrap(
-          await createCard(prepared.kind, prepared.dataUrl, catId, prepared.name, prepared.metadata)
+          await createCard({ type: prepared.kind, content: prepared.dataUrl, categoryId: catId, title: prepared.name, metadata: prepared.metadata })
         );
         createdCards.push(created);
       } catch (err) {
@@ -655,9 +655,12 @@ export default function Canvas({
           ? (title.trim() || null)
           : sanitizeTitle(title.trim() || null, content.trim());
 
-        created = unwrap(await createCard("LINK", content.trim(), catId, effectiveTitle ?? undefined, {
-          domain,
-          favicon: faviconUrl,
+        created = unwrap(await createCard({
+          type: "LINK",
+          content: content.trim(),
+          categoryId: catId,
+          title: effectiveTitle ?? undefined,
+          metadata: { domain, favicon: faviconUrl },
         }));
       } else if (cardType === "CHECKLIST") {
         // Parse lines into item objects
@@ -668,14 +671,18 @@ export default function Canvas({
           checked: /^-\s*\[[xX]\]/.test(line.trim()),
         }));
 
-        created = unwrap(await createCard("CHECKLIST", content.trim(), catId, title.trim() || "Checklist", {
-          items: checklistItems,
+        created = unwrap(await createCard({
+          type: "CHECKLIST",
+          content: content.trim(),
+          categoryId: catId,
+          title: title.trim() || "Checklist",
+          metadata: { items: checklistItems },
         }));
       } else if (cardType === "API_KEY") {
-        created = unwrap(await createCard("API_KEY", content.trim(), catId, title.trim() || undefined));
+        created = unwrap(await createCard({ type: "API_KEY", content: content.trim(), categoryId: catId, title: title.trim() || undefined }));
       } else {
         // Plain text / snippet
-        created = unwrap(await createCard("TEXT", content.trim(), catId, title.trim() || undefined));
+        created = unwrap(await createCard({ type: "TEXT", content: content.trim(), categoryId: catId, title: title.trim() || undefined }));
       }
 
       onCardsChange((prev) => [created, ...prev]);
