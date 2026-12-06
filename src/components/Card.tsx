@@ -2,13 +2,14 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import dynamic from "next/dynamic";
-import { createPortal } from "react-dom";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { Trash2, ExternalLink, FileText, Globe, Image as ImageIcon, CheckSquare, Key, Eye, EyeOff, Copy, Check, Pencil, Download, Loader2, FolderPlus, ArrowRightLeft } from "lucide-react";
+import { Trash2, ExternalLink, FileText, Globe, Key, Eye, EyeOff, Copy, Check, Pencil, Download, Loader2 } from "lucide-react";
 import { deleteCard, updateCard, revealApiKey, duplicateCard, moveCardToCategory } from "@/app/actions";
 import { useConfirm } from "./ConfirmDialog";
-import { sanitizeTitle, base64ToString, stringToBase64, getDomain, stripHashtags } from "@/lib/utils";
+import { sanitizeTitle, base64ToString, stringToBase64, stripHashtags } from "@/lib/utils";
+import { unwrap } from "@/lib/action-result";
+import { formatBytes } from "@/lib/upload";
 import { Category } from "./CategoryPicker";
 
 const NotepadModal = dynamic(() => import("./NotepadModal"), { ssr: false });
@@ -26,6 +27,20 @@ function safeExternalHref(raw: string | null | undefined): string {
   return `https://${trimmed}`;
 }
 
+// FILE cards hold a same-origin content URL (or a legacy data URL).
+function fileDownloadHref(content: string): string {
+  if (content.startsWith("/api/cards/")) return `${content}&download=1`;
+  if (content.startsWith("data:")) return content;
+  return "#";
+}
+
+async function readFileCardText(content: string): Promise<string> {
+  if (content.startsWith("data:")) return base64ToString(content);
+  if (!content.startsWith("/api/cards/")) return "";
+  const res = await fetch(content);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.text();
+}
 
 interface CardProps {
   card: {
@@ -63,6 +78,21 @@ function Card({ card, categories = [], onDelete, onCardUpdate, onCardCreated, is
   const [isNotepadOpen, setIsNotepadOpen] = useState(false);
   const [savingNotepad, setSavingNotepad] = useState(false);
 
+  // Text of a FILE card, fetched lazily when its editor is opened.
+  const [fileText, setFileText] = useState<string | null>(null);
+
+  const openNotepad = async () => {
+    if (card.type === "FILE") {
+      try {
+        setFileText(await readFileCardText(card.content));
+      } catch (err) {
+        console.error("Failed to load file content:", err);
+        setFileText("");
+      }
+    }
+    setIsNotepadOpen(true);
+  };
+
   // Lightbox modal states
   const [isLightboxOpen, setIsLightboxOpen] = useState(false);
   const [savingLightbox, setSavingLightbox] = useState(false);
@@ -91,10 +121,10 @@ function Card({ card, categories = [], onDelete, onCardUpdate, onCardCreated, is
 
     pendingRequests.current += 1;
     try {
-      await updateCard(card.id, card.content, card.title, {
+      unwrap(await updateCard(card.id, card.content, card.title, {
         ...card.metadata,
         items: updatedItems,
-      });
+      }));
     } catch (err) {
       console.error("Failed to toggle checklist item:", err);
       // Revert if no other requests are pending
@@ -118,8 +148,8 @@ function Card({ card, categories = [], onDelete, onCardUpdate, onCardCreated, is
     const newContent = updatedLines.join("\n");
     setLocalContent(newContent);
 
-    const updateCardContentAction = (id: string, content: string) =>
-      updateCard(id, content, card.title, card.metadata);
+    const updateCardContentAction = async (id: string, content: string) =>
+      unwrap(await updateCard(id, content, card.title, card.metadata));
 
     updateCardContentAction(cardId, newContent).catch((err) => {
       console.error("Failed to toggle inline checklist line silently:", err);
@@ -144,10 +174,10 @@ function Card({ card, categories = [], onDelete, onCardUpdate, onCardCreated, is
 
     pendingRequests.current += 1;
     try {
-      await updateCard(card.id, card.content, card.title, {
+      unwrap(await updateCard(card.id, card.content, card.title, {
         ...card.metadata,
         items: updatedItems,
-      });
+      }));
     } catch (err) {
       console.error("Failed to add checklist item:", err);
       if (pendingRequests.current === 1) {
@@ -174,14 +204,19 @@ function Card({ card, categories = [], onDelete, onCardUpdate, onCardCreated, is
     }
   };
 
-  const handleDownloadTxt = (e: React.MouseEvent) => {
+  const handleDownloadTxt = async (e: React.MouseEvent) => {
     e.stopPropagation();
     let textToDownload = card.content;
-    
+
     if (card.type === "FILE") {
-      textToDownload = base64ToString(card.content);
+      try {
+        textToDownload = await readFileCardText(card.content);
+      } catch (err) {
+        console.error("Failed to read file content:", err);
+        return;
+      }
     }
-    
+
     const blob = new Blob([textToDownload], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
@@ -235,7 +270,7 @@ function Card({ card, categories = [], onDelete, onCardUpdate, onCardCreated, is
         newMetadata = {
           ...(card.metadata || {}),
           domain,
-          favicon: `/api/favicon?domain=${domain}&sz=64`,
+          favicon: `/api/favicon?domain=${encodeURIComponent(domain)}&sz=64`,
           description: description || "",
         };
       }
@@ -243,12 +278,16 @@ function Card({ card, categories = [], onDelete, onCardUpdate, onCardCreated, is
       const optimisticCard = {
         ...card,
         title: title.trim() || null,
-        content: contentToSave,
+        // Never hold a revealed API key in list state; server returns the mask.
+        content: card.type === "API_KEY" ? card.content : contentToSave,
         metadata: newMetadata,
       };
       onCardUpdate?.(optimisticCard);
-      setLocalContent(contentToSave);
-      await updateCard(card.id, contentToSave, title.trim() || null, newMetadata);
+      setLocalContent(optimisticCard.content);
+      const saved = unwrap(await updateCard(card.id, contentToSave, title.trim() || null, newMetadata));
+      // Server returns the canonical card (e.g. a fresh URL for edited files).
+      onCardUpdate?.(saved);
+      setLocalContent(saved.content);
       setIsNotepadOpen(false);
     } catch (err) {
       console.error("Failed to save notepad card:", err);
@@ -268,7 +307,7 @@ function Card({ card, categories = [], onDelete, onCardUpdate, onCardCreated, is
     // Optimistic update — show new title immediately
     onCardUpdate?.({ ...card, title: newTitle.trim() || null });
     try {
-      await updateCard(card.id, card.content, newTitle.trim() || null, card.metadata);
+      unwrap(await updateCard(card.id, card.content, newTitle.trim() || null, card.metadata));
       setIsLightboxOpen(false);
     } catch (err) {
       console.error("Failed to save lightbox title:", err);
@@ -362,13 +401,6 @@ function Card({ card, categories = [], onDelete, onCardUpdate, onCardCreated, is
     }
   };
 
-  const formatBytes = (bytes?: number) => {
-    if (!bytes) return "";
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1048576) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / 1048576).toFixed(1)} MB`;
-  };
-
   return (
     <div
       ref={isOverlay ? null : setCombinedRef}
@@ -390,7 +422,7 @@ function Card({ card, categories = [], onDelete, onCardUpdate, onCardCreated, is
         }`}
       >
         <span className="font-mono text-[9px] uppercase tracking-wider text-muted-foreground">
-          {card.type} // 0{card.order}
+          {card.type} // {String(card.order).padStart(2, "0")}
         </span>
         <div className="flex items-center space-x-1">
           <div className="w-1.5 h-1.5 rounded-full bg-foreground/30"></div>
@@ -571,6 +603,10 @@ function Card({ card, categories = [], onDelete, onCardUpdate, onCardCreated, is
               <img
                 src={card.content}
                 alt={card.title || "Uploaded asset"}
+                width={card.metadata?.width || undefined}
+                height={card.metadata?.height || undefined}
+                loading="lazy"
+                decoding="async"
                 className="w-full h-auto"
                 draggable={false}
               />
@@ -607,8 +643,8 @@ function Card({ card, categories = [], onDelete, onCardUpdate, onCardCreated, is
               </div>
             </div>
             <a
-              href={card.content}
-              download
+              href={fileDownloadHref(card.content)}
+              download={card.title || "file"}
               className="mt-3 w-full bg-background hover:bg-muted border-2 border-foreground py-1 text-center font-mono text-[10px] uppercase tracking-wider transition-colors block font-semibold cursor-pointer"
             >
               Download File
@@ -745,10 +781,11 @@ function Card({ card, categories = [], onDelete, onCardUpdate, onCardCreated, is
       <button
         onClick={(e) => {
           e.stopPropagation();
-          setIsNotepadOpen(true);
+          void openNotepad();
         }}
-        className="absolute bottom-2 right-[40px] bg-background hover:bg-accent text-foreground hover:text-accent-foreground border-2 border-foreground p-1.5 transition-all opacity-100 sm:opacity-0 sm:group-hover:opacity-100 shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none cursor-pointer"
+        className="absolute bottom-2 right-[40px] bg-background hover:bg-accent text-foreground hover:text-accent-foreground border-2 border-foreground p-1.5 transition-all opacity-100 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none cursor-pointer"
         title="Card Options & Details"
+        aria-label="Card Options & Details"
       >
         <Pencil className="w-3.5 h-3.5" />
       </button>
@@ -756,8 +793,9 @@ function Card({ card, categories = [], onDelete, onCardUpdate, onCardCreated, is
       {(card.type === "TEXT" || card.type === "FILE") && (
         <button
           onClick={handleDownloadTxt}
-          className="absolute bottom-2 right-[72px] bg-background hover:bg-accent text-foreground hover:text-accent-foreground border-2 border-foreground p-1.5 transition-all opacity-100 sm:opacity-0 sm:group-hover:opacity-100 shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none cursor-pointer"
+          className="absolute bottom-2 right-[72px] bg-background hover:bg-accent text-foreground hover:text-accent-foreground border-2 border-foreground p-1.5 transition-all opacity-100 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none cursor-pointer"
           title="Download as .txt"
+        aria-label="Download as .txt"
         >
           <Download className="w-3.5 h-3.5" />
         </button>
@@ -765,8 +803,9 @@ function Card({ card, categories = [], onDelete, onCardUpdate, onCardCreated, is
 
       <button
         onClick={handleDelete}
-        className="absolute bottom-2 right-[8px] bg-background hover:bg-accent text-foreground hover:text-accent-foreground border-2 border-foreground p-1.5 transition-all opacity-100 sm:opacity-0 sm:group-hover:opacity-100 shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none cursor-pointer"
+        className="absolute bottom-2 right-[8px] bg-background hover:bg-accent text-foreground hover:text-accent-foreground border-2 border-foreground p-1.5 transition-all opacity-100 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none cursor-pointer"
         title="Delete Card"
+        aria-label="Delete Card"
       >
         <Trash2 className="w-3.5 h-3.5" />
       </button>
@@ -778,7 +817,7 @@ function Card({ card, categories = [], onDelete, onCardUpdate, onCardCreated, is
           card={card}
           categories={categories}
           initialTitle={card.title || ""}
-          initialContent={card.type === "FILE" ? base64ToString(card.content) : card.content}
+          initialContent={card.type === "FILE" ? fileText ?? "" : card.type === "API_KEY" ? "" : card.content}
           initialDescription={card.metadata?.description || ""}
           cardType={card.type}
           saving={savingNotepad}
@@ -804,79 +843,56 @@ function Card({ card, categories = [], onDelete, onCardUpdate, onCardCreated, is
   );
 }
 
+// One oEmbed lookup per URL per session, shared by every widget instance.
+const oEmbedTitleCache = new Map<string, Promise<string>>();
+
+function fetchYouTubeTitle(url: string): Promise<string> {
+  let pending = oEmbedTitleCache.get(url);
+  if (!pending) {
+    pending = fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(url)}&format=json`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => (data && typeof data.title === "string" ? stripHashtags(data.title) : ""))
+      .catch(() => "");
+    oEmbedTitleCache.set(url, pending);
+  }
+  return pending;
+}
+
 function InlineLinkWidget({ url }: { url: string }) {
   const [title, setTitle] = useState("");
-  const [isDark, setIsDark] = useState(false);
   const [faviconError, setFaviconError] = useState(false);
-  
-  useEffect(() => {
-    const checkDark = () => {
-      if (typeof window !== "undefined") {
-        const darkActive = document.documentElement.classList.contains("dark") || 
-                           document.documentElement.getAttribute("data-theme")?.startsWith("dark-") || 
-                           false;
-        setIsDark(darkActive);
-      }
-    };
-    
-    checkDark();
-    
-    const observer = new MutationObserver(checkDark);
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["class", "data-theme"]
-    });
-    
-    return () => observer.disconnect();
-  }, []);
 
   useEffect(() => {
-    const isYT = url.includes("youtube.com") || url.includes("youtu.be");
+    const isYT = /(^|\.)(youtube\.com|youtu\.be)$/i.test(safeHostname(url));
     if (!isYT) return;
-    
     let active = true;
-    const fetchTitle = async () => {
-      try {
-        const res = await fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(url)}&format=json`);
-        if (!res.ok) return;
-        const data = await res.json();
-        if (data && data.title && active) {
-          setTitle(stripHashtags(data.title));
-        }
-      } catch (err) {
-        console.error("Inline oEmbed fetch failed:", err);
-      }
-    };
-    fetchTitle();
+    fetchYouTubeTitle(url).then((t) => {
+      if (active && t) setTitle(t);
+    });
     return () => {
       active = false;
     };
   }, [url]);
 
-  let domain = "";
-  try {
-    domain = new URL(url).hostname;
-  } catch {
-    domain = url;
-  }
+  const domain = safeHostname(url);
 
+  // Theme-aware via CSS variables, so no per-widget MutationObserver is needed.
   return (
-    <div 
+    <div
       onClick={(e) => e.stopPropagation()}
       data-no-dnd="true"
-      className={`p-3 my-2 flex items-center justify-between w-full rounded-none gap-3 ${
-        isDark 
-          ? "border border-white bg-[#181a23] text-white shadow-[2px_2px_0px_0px_rgba(255,255,255,1)]" 
-          : "border border-black bg-white text-black shadow-[2px_2px_0px_0px_rgba(0,0,0,1)]"
-      }`}
+      className="p-3 my-2 flex items-center justify-between w-full rounded-none gap-3 border border-foreground bg-background text-foreground shadow-[2px_2px_0px_0px_var(--foreground)]"
     >
       {faviconError ? (
-        <Globe className={`w-5 h-5 flex-shrink-0 ${isDark ? "text-zinc-400" : "text-zinc-600"}`} />
+        <Globe className="w-5 h-5 flex-shrink-0 text-muted-foreground" />
       ) : (
         <img
-          src={`/api/favicon?domain=${domain}&sz=64`}
+          src={`/api/favicon?domain=${encodeURIComponent(domain)}&sz=64`}
           alt=""
+          width={20}
+          height={20}
           loading="lazy"
+          decoding="async"
           className="w-5 h-5 object-contain flex-shrink-0"
           onError={() => setFaviconError(true)}
           draggable={false}
@@ -884,14 +900,10 @@ function InlineLinkWidget({ url }: { url: string }) {
       )}
 
       <div className="flex flex-col flex-1 min-w-0 text-left">
-        <span className={`text-xs break-all whitespace-pre-wrap line-clamp-1 ${
-          isDark ? "text-zinc-400" : "text-zinc-600"
-        }`}>
+        <span className="text-xs break-all whitespace-pre-wrap line-clamp-1 text-muted-foreground">
           {url}
         </span>
-        <span className={`text-sm font-bold break-words ${
-          isDark ? "text-white" : "text-black"
-        }`}>
+        <span className="text-sm font-bold break-words text-foreground">
           {title || url}
         </span>
       </div>
@@ -900,11 +912,8 @@ function InlineLinkWidget({ url }: { url: string }) {
         href={safeExternalHref(url)}
         target="_blank"
         rel="noopener noreferrer"
-        className={`p-2 flex items-center justify-center rounded-none flex-shrink-0 transition-colors ${
-          isDark
-            ? "border border-white bg-[#1c1e27] text-white shadow-[1px_1px_0px_0px_rgba(255,255,255,1)]"
-            : "border border-black bg-white text-black shadow-[1px_1px_0px_0px_rgba(0,0,0,1)]"
-        }`}
+        aria-label={`Open ${domain} in a new tab`}
+        className="p-2 flex items-center justify-center rounded-none flex-shrink-0 transition-colors border border-foreground bg-card text-foreground hover:bg-accent hover:text-accent-foreground shadow-[1px_1px_0px_0px_var(--foreground)]"
         onClick={(e) => e.stopPropagation()}
         data-no-dnd="true"
       >
@@ -912,6 +921,14 @@ function InlineLinkWidget({ url }: { url: string }) {
       </a>
     </div>
   );
+}
+
+function safeHostname(url: string): string {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return url;
+  }
 }
 
 function CardHeaderFavicon({ domain }: { domain: string }) {
@@ -927,39 +944,13 @@ function CardHeaderFavicon({ domain }: { domain: string }) {
 
   return (
     <img
-      src={`/api/favicon?domain=${domain}&sz=64`}
+      src={`/api/favicon?domain=${encodeURIComponent(domain)}&sz=64`}
       alt=""
       loading="lazy"
       className="w-12 h-12 flex-shrink-0 border-2 border-black bg-white rounded-none object-contain p-1"
       draggable={false}
       onError={() => setHasError(true)}
     />
-  );
-}
-
-function LinkFavicon({ domain }: { domain: string }) {
-  const [status, setStatus] = useState<"loading" | "success" | "error">("loading");
-  const faviconUrl = `/api/favicon?domain=${domain}&sz=64`;
-
-  return (
-    <div className="w-4 h-4 shrink-0 border border-foreground rounded-none bg-muted flex items-center justify-center relative overflow-hidden">
-      {status !== "success" && (
-        <Globe className="w-2.5 h-2.5 text-muted-foreground absolute inset-0 m-auto" />
-      )}
-      {status !== "error" && (
-        <img
-          src={faviconUrl}
-          alt=""
-          loading="lazy"
-          className={`w-full h-full object-contain absolute inset-0 transition-opacity duration-200 ${
-            status === "success" ? "opacity-100" : "opacity-0"
-          }`}
-          onLoad={() => setStatus("success")}
-          onError={() => setStatus("error")}
-          draggable={false}
-        />
-      )}
-    </div>
   );
 }
 

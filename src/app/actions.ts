@@ -1,11 +1,129 @@
 "use server";
 
+import { randomUUID } from "crypto";
+import { createClient as createSupabaseAdmin } from "@supabase/supabase-js";
 import prisma from "@/lib/db";
-import { revalidatePath } from "next/cache";
+import type { ActionResult } from "@/lib/action-result";
 import { getAuthUser } from "@/lib/auth";
 import { createClient } from "@/lib/supabase/server";
-import { encrypt, decrypt, maskKey } from "@/lib/crypto";
+import { encrypt, decrypt } from "@/lib/crypto";
 import { stripHashtags } from "@/lib/utils";
+import { isBlobType, toClientCard, type ClientCard } from "@/lib/queries";
+import {
+  CARD_TYPES,
+  THEMES,
+  MAX_CONTENT_CHARS,
+  MAX_TITLE_CHARS,
+  MAX_CATEGORY_NAME_CHARS,
+  MAX_METADATA_CHARS,
+  STORAGE_QUOTA_MB,
+  type CardTypeName,
+} from "@/lib/limits";
+
+// NOTE: actions deliberately do NOT call revalidatePath("/"). The dashboard
+// keeps its own client state and applies every change optimistically; a
+// revalidation made each mutation re-run auth + both page queries and ship
+// the whole workspace back in the action response, then clobber local state.
+
+// ─── Errors ──────────────────────────────────────────────────────────────────
+
+// Errors whose message is safe and useful to show the user. Anything else
+// (Prisma, network) is logged and replaced by a generic message.
+class UserError extends Error {}
+
+async function run<T>(fn: () => Promise<T>): Promise<ActionResult<T>> {
+  try {
+    return { ok: true, data: await fn() };
+  } catch (err) {
+    if (err instanceof UserError) return { ok: false, error: err.message };
+    console.error("[action]", err);
+    return { ok: false, error: "Something went wrong. Please try again." };
+  }
+}
+
+// ─── Validation helpers ──────────────────────────────────────────────────────
+
+function assertCardType(type: unknown): asserts type is CardTypeName {
+  if (typeof type !== "string" || !(CARD_TYPES as readonly string[]).includes(type)) {
+    throw new UserError("Invalid card type");
+  }
+}
+
+function assertContent(content: unknown): asserts content is string {
+  if (typeof content !== "string") throw new UserError("Invalid card content");
+  if (content.length > MAX_CONTENT_CHARS) {
+    throw new UserError(`Item is too large (max ${(MAX_CONTENT_CHARS / 1024 / 1024).toFixed(1)} MB)`);
+  }
+}
+
+function cleanTitle(title: unknown): string | null {
+  if (typeof title !== "string") return null;
+  const t = title.trim();
+  return t ? t.slice(0, MAX_TITLE_CHARS) : null;
+}
+
+function cleanCategoryName(name: unknown): string {
+  if (typeof name !== "string" || !name.trim()) throw new UserError("Category name is required");
+  const n = name.trim();
+  if (n.length > MAX_CATEGORY_NAME_CHARS) {
+    throw new UserError(`Category name is too long (max ${MAX_CATEGORY_NAME_CHARS} characters)`);
+  }
+  return n;
+}
+
+function cleanMetadata(metadata: unknown): any {
+  if (metadata === undefined || metadata === null) return null;
+  if (typeof metadata !== "object" || Array.isArray(metadata)) throw new UserError("Invalid metadata");
+  if (JSON.stringify(metadata).length > MAX_METADATA_CHARS) throw new UserError("Card details are too large");
+  return metadata;
+}
+
+function assertIdList(ids: unknown): asserts ids is string[] {
+  if (!Array.isArray(ids) || ids.length > 5000 || ids.some((id) => typeof id !== "string")) {
+    throw new UserError("Invalid id list");
+  }
+}
+
+// Image/file cards must carry a data URL; anything else (javascript:, http:)
+// is rejected so it can never end up in an href/src.
+function assertBlobContent(content: string) {
+  if (!/^data:[\w.+-]+\/[\w.+-]+(;[\w=.+-]+)*(;base64)?,/i.test(content)) {
+    throw new UserError("Invalid file data");
+  }
+}
+
+async function assertOwnsCategory(userId: string, categoryId: string | null | undefined) {
+  if (!categoryId) return;
+  const owned = await prisma.category.count({ where: { id: categoryId, userId } });
+  if (owned === 0) throw new UserError("Category not found or unauthorized");
+}
+
+async function userStorageBytes(userId: string): Promise<number> {
+  const rows = await prisma.$queryRaw<{ bytes: bigint | number | null }[]>`
+    SELECT COALESCE(SUM(
+      octet_length("content")
+      + COALESCE(octet_length("title"), 0)
+      + COALESCE(octet_length("metadata"::text), 0)
+    ), 0)::bigint AS bytes
+    FROM "Card" WHERE "userId" = ${userId}`;
+  return Number(rows[0]?.bytes ?? 0);
+}
+
+async function assertWithinQuota(userId: string, incomingChars: number) {
+  const used = await userStorageBytes(userId);
+  if (used + incomingChars > STORAGE_QUOTA_MB * 1024 * 1024) {
+    throw new UserError(`Storage limit reached (${STORAGE_QUOTA_MB} MB). Delete some images or files first.`);
+  }
+}
+
+function isYouTubeUrl(url: string) {
+  try {
+    const host = new URL(url).hostname.replace(/^www\.|^m\./, "");
+    return host === "youtube.com" || host === "youtu.be" || host === "music.youtube.com";
+  } catch {
+    return false;
+  }
+}
 
 async function fetchYouTubeOEmbedData(url: string): Promise<{ title: string; author_name: string } | null> {
   try {
@@ -25,516 +143,483 @@ async function fetchYouTubeOEmbedData(url: string): Promise<{ title: string; aut
   }
 }
 
-// Create a new category
-export async function createCategory(name: string, parentId?: string) {
-  const user = await getAuthUser();
-  
-  if (parentId) {
-    const parent = await prisma.category.findFirst({
-      where: { id: parentId, userId: user.id },
-    });
-    if (!parent) {
-      throw new Error("Parent category not found or unauthorized");
-    }
-    if (parent.parentId) {
-      throw new Error("Cannot create a subcategory under an existing subcategory (maximum 2-level hierarchy exceeded)");
-    }
-  }
+// Fill in description/title for YouTube links when the user left them blank.
+async function enrichYouTube(content: string, title: string | null, metadata: any) {
+  if (!isYouTubeUrl(content)) return { title, metadata };
+  const incoming = metadata || {};
+  const desc = incoming.description;
+  if (typeof desc === "string" && desc.trim()) return { title, metadata };
 
-  // Calculate next order value scoped by parentId
-  const count = await prisma.category.count({
-    where: { userId: user.id, parentId: parentId || null },
-  });
-
-  const category = await prisma.category.create({
-    data: {
-      name,
-      order: count,
-      userId: user.id,
-      parentId: parentId || null,
-    },
-  });
-
-  revalidatePath("/");
-  return category;
+  const oEmbed = await fetchYouTubeOEmbedData(content);
+  if (!oEmbed) return { title, metadata };
+  return {
+    title: title || oEmbed.author_name || null,
+    metadata: { ...incoming, description: stripHashtags(oEmbed.title) },
+  };
 }
 
-// Reorder categories
+// ─── Categories ──────────────────────────────────────────────────────────────
+
+export async function createCategory(name: string, parentId?: string): Promise<ActionResult<{ id: string; name: string; order: number; parentId: string | null }>> {
+  return run(async () => {
+    const user = await getAuthUser();
+    const cleanName = cleanCategoryName(name);
+
+    if (parentId) {
+      const parent = await prisma.category.findFirst({
+        where: { id: parentId, userId: user.id },
+        select: { parentId: true },
+      });
+      if (!parent) {
+        throw new UserError("Parent category not found or unauthorized");
+      }
+      if (parent.parentId) {
+        throw new UserError("Cannot create a subcategory under an existing subcategory (maximum 2-level hierarchy exceeded)");
+      }
+    }
+
+    const count = await prisma.category.count({
+      where: { userId: user.id, parentId: parentId || null },
+    });
+
+    try {
+      return await prisma.category.create({
+        data: { name: cleanName, order: count, userId: user.id, parentId: parentId || null },
+        select: { id: true, name: true, order: true, parentId: true },
+      });
+    } catch (err: any) {
+      if (err?.code === "P2002") throw new UserError("A category with this name already exists here.");
+      throw err;
+    }
+  });
+}
+
 export async function updateCategoriesOrder(categoryIds: string[]) {
   const user = await getAuthUser();
+  assertIdList(categoryIds);
 
-  const updates = categoryIds.map((id, index) =>
-    prisma.category.updateMany({
-      where: { id, userId: user.id },
-      data: { order: index },
-    })
+  await prisma.$transaction(
+    categoryIds.map((id, index) =>
+      prisma.category.updateMany({ where: { id, userId: user.id }, data: { order: index } })
+    )
   );
-
-  await prisma.$transaction(updates);
-  revalidatePath("/");
 }
 
-export async function updateCategoryOrder(categoryIds: string[]) {
-  return updateCategoriesOrder(categoryIds);
-}
-
-// Delete category
+// Deletes a category (subcategories cascade, cards become uncategorized).
+// Returns every removed category id so the client can update its state.
 export async function deleteCategory(id: string) {
   const user = await getAuthUser();
 
-  const category = await prisma.category.delete({
-    where: { id, userId: user.id },
+  const subcategories = await prisma.category.findMany({
+    where: { parentId: id, userId: user.id },
+    select: { id: true },
   });
+  await prisma.category.delete({ where: { id, userId: user.id } });
 
-  revalidatePath("/");
-  return category;
+  return { deletedIds: [id, ...subcategories.map((c) => c.id)] };
 }
 
-// Create a new card
+export async function renameCategory(id: string, name: string): Promise<ActionResult<{ id: string; name: string }>> {
+  return run(async () => {
+    const user = await getAuthUser();
+    const cleanName = cleanCategoryName(name);
+
+    try {
+      const result = await prisma.category.updateMany({
+        where: { id, userId: user.id },
+        data: { name: cleanName },
+      });
+      if (result.count === 0) throw new UserError("Category not found or unauthorized");
+    } catch (err: any) {
+      if (err?.code === "P2002") throw new UserError("A category with this name already exists here.");
+      throw err;
+    }
+
+    return { id, name: cleanName };
+  });
+}
+
+// ─── Cards ───────────────────────────────────────────────────────────────────
+
 export async function createCard(
-  type: "LINK" | "TEXT" | "IMAGE" | "FILE" | "CHECKLIST" | "API_KEY",
+  type: CardTypeName,
   content: string,
   categoryId: string | null,
   title?: string,
   metadata?: any
-) {
-  const user = await getAuthUser();
+): Promise<ActionResult<ClientCard>> {
+  return run(async () => {
+    const user = await getAuthUser();
+    assertCardType(type);
+    assertContent(content);
+    let finalMetadata = cleanMetadata(metadata);
+    let finalTitle = cleanTitle(title);
 
-  if (content.length > 1024 * 1024) {
-    throw new Error("Payload size limit exceeded (1MB)");
-  }
+    if (isBlobType(type)) {
+      assertBlobContent(content);
+      await assertWithinQuota(user.id, content.length);
+    }
+    await assertOwnsCategory(user.id, categoryId);
 
-  // Verify the target category belongs to this user.
-  if (categoryId) {
-    const ownedCategory = await prisma.category.count({
-      where: { id: categoryId, userId: user.id },
+    const finalContent = type === "API_KEY" ? encrypt(content) : content;
+
+    if (type === "LINK") {
+      ({ title: finalTitle, metadata: finalMetadata } = await enrichYouTube(content, finalTitle, finalMetadata));
+    }
+
+    const count = await prisma.card.count({ where: { userId: user.id, categoryId } });
+
+    const card = await prisma.card.create({
+      data: {
+        type,
+        content: finalContent,
+        title: finalTitle,
+        metadata: finalMetadata ?? undefined,
+        order: count,
+        categoryId,
+        userId: user.id,
+      },
     });
-    if (ownedCategory === 0) {
-      throw new Error("Category not found or unauthorized");
-    }
-  }
 
-  let finalContent = content;
-  if (type === "API_KEY") {
-    finalContent = encrypt(content);
-  }
-
-  let updatedMetadata = metadata || null;
-  let finalTitle = title;
-  
-  if (type === "LINK") {
-    try {
-      const isYouTube = content.includes("youtube.com") || content.includes("youtu.be");
-      if (isYouTube) {
-        const incomingMetadata = metadata || {};
-        const currentDesc = incomingMetadata.description;
-        if (!currentDesc || typeof currentDesc !== "string" || currentDesc.trim() === "") {
-          const oEmbedData = await fetchYouTubeOEmbedData(content);
-          console.log("[YT DEBUG]", JSON.stringify(oEmbedData)); // ADD THIS LINE
-          if (oEmbedData) {
-            updatedMetadata = {
-              ...incomingMetadata,
-              description: stripHashtags(oEmbedData.title),
-            };
-            if (!finalTitle || finalTitle.trim() === "") {
-              finalTitle = oEmbedData.author_name;
-            }
-          }
-        }
-      }
-    } catch (err) {
-      console.error("Failed to fetch oEmbed metadata for link card on create:", err);
-    }
-  }
-
-  // Calculate next order value
-  const count = await prisma.card.count({
-    where: { userId: user.id, categoryId },
+    return toClientCard(card);
   });
-
-  const card = await prisma.card.create({
-    data: {
-      type,
-      content: finalContent,
-      title: finalTitle || null,
-      metadata: updatedMetadata,
-      order: count,
-      categoryId,
-      userId: user.id,
-    },
-  });
-
-  revalidatePath("/");
-  
-  return {
-    ...card,
-    content: type === "API_KEY" ? maskKey(card.content) : card.content
-  };
 }
 
-// Reorder cards in a category
 export async function updateCardsOrder(cardIds: string[]) {
   const user = await getAuthUser();
+  assertIdList(cardIds);
 
-  const updates = cardIds.map((id, index) =>
-    prisma.card.updateMany({
-      where: { id, userId: user.id },
-      data: { order: index },
-    })
+  await prisma.$transaction(
+    cardIds.map((id, index) =>
+      prisma.card.updateMany({ where: { id, userId: user.id }, data: { order: index } })
+    )
   );
-
-  await prisma.$transaction(updates);
 }
 
-// Move card to a different category
-export async function moveCardToCategory(cardId: string, categoryId: string | null) {
-  const user = await getAuthUser();
+export async function moveCardToCategory(cardId: string, categoryId: string | null): Promise<ActionResult<ClientCard>> {
+  return run(async () => {
+    const user = await getAuthUser();
+    // The destination must belong to the caller too (previously unchecked).
+    await assertOwnsCategory(user.id, categoryId);
 
-  // Calculate order in new category
-  const count = await prisma.card.count({
-    where: { userId: user.id, categoryId },
-  });
+    const count = await prisma.card.count({ where: { userId: user.id, categoryId } });
 
-  const card = await prisma.card.update({
-    where: { id: cardId, userId: user.id },
-    data: {
-      categoryId,
-      order: count,
-    },
-  });
-
-  revalidatePath("/");
-  return card;
-}
-
-// Duplicate a card in place or to a target category
-export async function duplicateCard(cardId: string, targetCategoryId?: string | null) {
-  const user = await getAuthUser();
-
-  const originalCard = await prisma.card.findFirst({
-    where: { id: cardId, userId: user.id },
-  });
-
-  if (!originalCard) {
-    throw new Error("Card not found or unauthorized");
-  }
-
-  const finalCategoryId =
-    targetCategoryId !== undefined ? targetCategoryId : originalCard.categoryId;
-
-  if (finalCategoryId) {
-    const ownedCategory = await prisma.category.count({
-      where: { id: finalCategoryId, userId: user.id },
+    const card = await prisma.card.update({
+      where: { id: cardId, userId: user.id },
+      data: { categoryId, order: count },
     });
-    if (ownedCategory === 0) {
-      throw new Error("Category not found or unauthorized");
-    }
-  }
 
-  const count = await prisma.card.count({
-    where: { userId: user.id, categoryId: finalCategoryId },
+    return toClientCard(card);
   });
-
-  const newCard = await prisma.card.create({
-    data: {
-      type: originalCard.type,
-      content: originalCard.content,
-      title: originalCard.title,
-      metadata: originalCard.metadata ?? undefined,
-      order: count,
-      categoryId: finalCategoryId,
-      userId: user.id,
-    },
-  });
-
-  revalidatePath("/");
-
-  return {
-    ...newCard,
-    content: newCard.type === "API_KEY" ? maskKey(newCard.content) : newCard.content,
-  };
 }
 
-// Delete a card
+export async function duplicateCard(cardId: string, targetCategoryId?: string | null): Promise<ActionResult<ClientCard>> {
+  return run(async () => {
+    const user = await getAuthUser();
+
+    const originalCard = await prisma.card.findFirst({
+      where: { id: cardId, userId: user.id },
+    });
+    if (!originalCard) {
+      throw new UserError("Card not found or unauthorized");
+    }
+
+    const finalCategoryId =
+      targetCategoryId !== undefined ? targetCategoryId : originalCard.categoryId;
+    await assertOwnsCategory(user.id, finalCategoryId);
+
+    if (isBlobType(originalCard.type)) {
+      await assertWithinQuota(user.id, originalCard.content.length);
+    }
+
+    const count = await prisma.card.count({
+      where: { userId: user.id, categoryId: finalCategoryId },
+    });
+
+    const newCard = await prisma.card.create({
+      data: {
+        type: originalCard.type,
+        content: originalCard.content,
+        title: originalCard.title,
+        metadata: originalCard.metadata ?? undefined,
+        order: count,
+        categoryId: finalCategoryId,
+        userId: user.id,
+      },
+    });
+
+    return toClientCard(newCard);
+  });
+}
+
 export async function deleteCard(id: string) {
   const user = await getAuthUser();
-
-  const card = await prisma.card.delete({
-    where: { id, userId: user.id },
-  });
-
-  revalidatePath("/");
-  return card;
+  await prisma.card.delete({ where: { id, userId: user.id } });
+  return { id };
 }
 
-// Update user theme preference
-export async function updateUserTheme(theme: string) {
-  const user = await getAuthUser();
-  await prisma.userProfile.update({
-    where: { id: user.id },
-    data: { 
-      selectedTheme: theme,
-      theme: theme
-    },
-  });
-  revalidatePath("/");
-}
-
-// Delete user account and all data
-export async function deleteUserAccount() {
-  const user = await getAuthUser();
-
-  // Explicitly delete all Cards and Categories belonging to the target userId using separate 'deleteMany' transactions BEFORE deleting the UserProfile record.
-  await prisma.card.deleteMany({
-    where: { userId: user.id },
-  });
-
-  await prisma.category.deleteMany({
-    where: { userId: user.id },
-  });
-
-  const profile = await prisma.userProfile.delete({
-    where: { id: user.id },
-  });
-
-  const supabase = await createClient();
-  await supabase.auth.signOut();
-
-  revalidatePath("/");
-  return profile;
-}
-
-// Rename category with secure user ownership scoping
-export async function renameCategory(id: string, name: string) {
-  const user = await getAuthUser();
-
-  // Scope mutation using both category id AND active user id to prevent ID enumeration exploits
-  const result = await prisma.category.updateMany({
-    where: {
-      id,
-      userId: user.id,
-    },
-    data: {
-      name,
-    },
-  });
-
-  if (result.count === 0) {
-    throw new Error("Category not found or unauthorized");
-  }
-
-  const updated = await prisma.category.findUnique({
-    where: { id },
-  });
-
-  revalidatePath("/");
-  return updated!;
-}
-
-// Update an existing card's content, title, and metadata
+// Update an existing card's content, title, and metadata.
+// For IMAGE/FILE cards the client only holds a URL, so content is kept as-is
+// unless a fresh data URL is supplied (e.g. editing a text file).
 export async function updateCard(
   id: string,
   content: string,
   title?: string | null,
   metadata?: any
-) {
-  const user = await getAuthUser();
+): Promise<ActionResult<ClientCard>> {
+  return run(async () => {
+    const user = await getAuthUser();
+    assertContent(content);
 
-  if (content.length > 1024 * 1024) {
-    throw new Error("Payload size limit exceeded (1MB)");
-  }
-
-  const existingCard = await prisma.card.findFirst({
-    where: { id, userId: user.id },
-    select: { type: true },
-  });
-
-  if (!existingCard) {
-    throw new Error("Unauthorized or Card Not Found");
-  }
-
-  let finalContent = content;
-  if (existingCard.type === "API_KEY") {
-    finalContent = encrypt(content);
-  }
-
-  let finalTitle = title;
-  let updatedMetadata = metadata;
-  if (existingCard.type === "LINK") {
-    try {
-      const isYouTube = content.includes("youtube.com") || content.includes("youtu.be");
-      if (isYouTube) {
-        const incomingMetadata = metadata || {};
-        const currentDesc = incomingMetadata.description;
-        if (!currentDesc || typeof currentDesc !== "string" || currentDesc.trim() === "") {
-          const oEmbedData = await fetchYouTubeOEmbedData(content);
-          if (oEmbedData) {
-            updatedMetadata = {
-              ...incomingMetadata,
-              description: stripHashtags(oEmbedData.title),
-            };
-            if (!finalTitle || finalTitle.trim() === "") {
-              finalTitle = oEmbedData.author_name;
-            }
-          }
-        }
-      }
-    } catch (err) {
-      console.error("Failed to fetch oEmbed metadata for link card on update:", err);
+    const existingCard = await prisma.card.findFirst({
+      where: { id, userId: user.id },
+      select: { type: true },
+    });
+    if (!existingCard) {
+      throw new UserError("Unauthorized or Card Not Found");
     }
-  }
 
-  // Scope mutations securely to card id AND user id to prevent ID enumeration exploits
-  const result = await prisma.card.updateMany({
-    where: { id, userId: user.id },
-    data: {
-      content: finalContent,
-      title: finalTitle !== undefined ? finalTitle : undefined,
-      metadata: updatedMetadata !== undefined ? updatedMetadata : undefined,
-    },
+    let finalContent: string | undefined = content;
+    if (existingCard.type === "API_KEY") {
+      // Blank or still-masked input means "keep the current key". Encrypting
+      // the masked preview used to destroy the stored secret.
+      finalContent = !content.trim() || content.includes("•") ? undefined : encrypt(content.trim());
+    } else if (isBlobType(existingCard.type)) {
+      finalContent = content.startsWith("data:") ? content : undefined;
+      if (finalContent) assertBlobContent(finalContent);
+    }
+
+    let finalTitle = title === undefined ? undefined : cleanTitle(title);
+    let finalMetadata = metadata === undefined ? undefined : cleanMetadata(metadata);
+
+    if (existingCard.type === "LINK") {
+      const enriched = await enrichYouTube(content, finalTitle ?? null, finalMetadata);
+      if (enriched.metadata !== finalMetadata) {
+        finalMetadata = enriched.metadata;
+        if (!finalTitle) finalTitle = enriched.title;
+      }
+    }
+
+    const updated = await prisma.card.update({
+      where: { id, userId: user.id },
+      data: {
+        content: finalContent,
+        title: finalTitle,
+        metadata: finalMetadata === undefined ? undefined : finalMetadata ?? undefined,
+      },
+    });
+
+    return toClientCard(updated);
   });
-
-  // Explicit updateMany count verification (Constraint 2)
-  if (result.count === 0) {
-    throw new Error("Unauthorized or Card Not Found");
-  }
-
-  const updated = await prisma.card.findUnique({
-    where: { id },
-  });
-
-  revalidatePath("/");
-  
-  if (updated && updated.type === "API_KEY") {
-    return {
-      ...updated,
-      content: maskKey(updated.content)
-    };
-  }
-  return updated!;
 }
 
-// Reveal/decrypt API key content for a card
 export async function revealApiKey(cardId: string): Promise<string> {
   const user = await getAuthUser();
   const card = await prisma.card.findFirst({
     where: { id: cardId, userId: user.id },
+    select: { type: true, content: true },
   });
   if (!card) {
-    throw new Error("Card not found or unauthorized");
+    throw new UserError("Card not found or unauthorized");
   }
   if (card.type !== "API_KEY") {
-    throw new Error("Card is not of type API_KEY");
+    throw new UserError("Card is not of type API_KEY");
   }
   return decrypt(card.content);
 }
 
-// Fetch the live disk size of the Card table from Supabase Postgres
+// ─── Profile ─────────────────────────────────────────────────────────────────
+
+export async function updateUserTheme(theme: string) {
+  const user = await getAuthUser();
+  if (!(THEMES as readonly string[]).includes(theme)) throw new UserError("Unknown theme");
+  await prisma.userProfile.update({
+    where: { id: user.id },
+    data: { selectedTheme: theme, theme },
+  });
+}
+
+// Storage used by the CURRENT user, in MB. (Previously this called an RPC
+// that returned the size of the whole Card table, i.e. every user's data.)
 export async function getLiveStorageMetrics(): Promise<number> {
   try {
-    await getAuthUser();
-    const supabase = await createClient();
-    const { data: bytes, error } = await supabase.rpc("get_cards_disk_size");
-    if (error) {
-      console.error("Supabase RPC error fetching live storage metrics:", error);
-      return 0.01;
-    }
-    const realBytes = typeof bytes === "number" ? bytes : Number(bytes || 0);
-    return realBytes / (1024 * 1024);
+    const user = await getAuthUser();
+    return (await userStorageBytes(user.id)) / (1024 * 1024);
   } catch (err) {
-    console.error("Failed to fetch live storage metrics:", err);
-    return 0.01;
+    console.error("Failed to fetch storage metrics:", err);
+    return 0;
   }
 }
 
-// Import user workspace categories and cards (merge or replace mode)
-export async function importUserData(
-  payload: { categories: any[]; cards: any[] },
-  mode: "merge" | "replace"
-) {
+// Delete user account and all data.
+export async function deleteUserAccount() {
   const user = await getAuthUser();
 
-  // Defensive payload validation
-  if (!payload || typeof payload !== "object") {
-    throw new Error("Invalid import payload: Must be a valid JSON object.");
-  }
-  if (!Array.isArray(payload.categories)) {
-    throw new Error("Invalid import payload: 'categories' must be an array.");
-  }
-  if (!Array.isArray(payload.cards)) {
-    throw new Error("Invalid import payload: 'cards' must be an array.");
-  }
+  // Categories and cards cascade from the profile.
+  await prisma.userProfile.deleteMany({ where: { id: user.id } });
 
-  // If replace mode, purge all current user categories & cards (scoped to user.id)
-  if (mode === "replace") {
-    await prisma.card.deleteMany({
-      where: { userId: user.id },
-    });
-    await prisma.category.deleteMany({
-      where: { userId: user.id },
-    });
-  }
-
-  const oldIdToNewIdMap = new Map<string, string>();
-
-  // Two-pass category hierarchy reconstruction
-  // Pass 1: Top-level categories (no parentId)
-  const topLevel = payload.categories.filter((cat) => !cat.parentId);
-  for (const cat of topLevel) {
-    if (!cat || typeof cat.name !== "string" || !cat.name.trim()) continue;
-    const created = await prisma.category.create({
-      data: {
-        name: cat.name.trim(),
-        order: typeof cat.order === "number" ? cat.order : 0,
-        userId: user.id,
-      },
-    });
-    if (cat.id) {
-      oldIdToNewIdMap.set(String(cat.id), created.id);
+  // Also remove the Supabase Auth identity when the service key is available,
+  // so "Delete Account" really deletes the login rather than leaving an
+  // orphaned auth user that silently gets a fresh profile on next sign-in.
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (serviceKey && process.env.NEXT_PUBLIC_SUPABASE_URL) {
+    try {
+      const admin = createSupabaseAdmin(process.env.NEXT_PUBLIC_SUPABASE_URL, serviceKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+      const { error } = await admin.auth.admin.deleteUser(user.id);
+      if (error) console.error("Failed to delete auth user:", error.message);
+    } catch (err) {
+      console.error("Failed to delete auth user:", err);
     }
   }
 
-  // Pass 2: Subcategories (has parentId)
-  const subCategories = payload.categories.filter((cat) => Boolean(cat.parentId));
-  for (const cat of subCategories) {
-    if (!cat || typeof cat.name !== "string" || !cat.name.trim()) continue;
-    const mappedParentId = cat.parentId ? oldIdToNewIdMap.get(String(cat.parentId)) : null;
-    const created = await prisma.category.create({
-      data: {
-        name: cat.name.trim(),
-        order: typeof cat.order === "number" ? cat.order : 0,
-        parentId: mappedParentId || null,
-        userId: user.id,
-      },
-    });
-    if (cat.id) {
-      oldIdToNewIdMap.set(String(cat.id), created.id);
-    }
-  }
-
-  // Cards import
-  for (const card of payload.cards) {
-    if (!card || typeof card.type !== "string" || !card.content) continue;
-
-    const mappedCategoryId = card.categoryId ? oldIdToNewIdMap.get(String(card.categoryId)) || null : null;
-
-    // For API_KEY type cards: ciphertext is copied as-is
-    const finalContent = String(card.content);
-
-    await prisma.card.create({
-      data: {
-        type: card.type,
-        content: finalContent,
-        title: card.title || null,
-        metadata: card.metadata ?? undefined,
-        order: typeof card.order === "number" ? card.order : 0,
-        categoryId: mappedCategoryId,
-        userId: user.id,
-      },
-    });
-  }
-
-  revalidatePath("/");
+  const supabase = await createClient();
+  await supabase.auth.signOut();
   return { success: true };
 }
 
+// ─── Backup: export / import ─────────────────────────────────────────────────
+
+// Full-fidelity backup. API keys stay encrypted (ciphertext only decrypts with
+// this deployment's API_KEY_ENCRYPTION_KEY); image/file bytes are included.
+// The client copy can't be used: keys are masked and blobs are URLs there.
+export async function exportUserData() {
+  const user = await getAuthUser();
+  const [categories, cards] = await Promise.all([
+    prisma.category.findMany({
+      where: { userId: user.id },
+      orderBy: { order: "asc" },
+      select: { id: true, name: true, order: true, parentId: true },
+    }),
+    prisma.card.findMany({
+      where: { userId: user.id },
+      orderBy: { order: "asc" },
+      select: { id: true, type: true, title: true, content: true, metadata: true, order: true, categoryId: true },
+    }),
+  ]);
+  return { app: "essential-space", version: 2, exportedAt: new Date().toISOString(), categories, cards };
+}
+
+export async function importUserData(
+  payload: { categories: any[]; cards: any[] },
+  mode: "merge" | "replace"
+): Promise<ActionResult<any>> {
+  return run(async () => {
+    const user = await getAuthUser();
+
+    if (mode !== "merge" && mode !== "replace") throw new UserError("Invalid import mode");
+    if (!payload || typeof payload !== "object") {
+      throw new UserError("Invalid import payload: Must be a valid JSON object.");
+    }
+    if (!Array.isArray(payload.categories)) {
+      throw new UserError("Invalid import payload: 'categories' must be an array.");
+    }
+    if (!Array.isArray(payload.cards)) {
+      throw new UserError("Invalid import payload: 'cards' must be an array.");
+    }
+    if (payload.categories.length > 2000 || payload.cards.length > 10000) {
+      throw new UserError("Import file is too large.");
+    }
+
+    // ── 1. Build everything in memory first; nothing is written until the
+    //       whole file has been validated. ──
+    const idMap = new Map<string, string>();
+    const topRows: { id: string; name: string; order: number; userId: string; parentId: null }[] = [];
+    const subRows: { id: string; name: string; order: number; userId: string; parentId: string }[] = [];
+    const seenNames = new Set<string>();
+
+    for (const cat of payload.categories) {
+      if (!cat || cat.parentId || typeof cat.name !== "string" || !cat.name.trim()) continue;
+      const name = cat.name.trim().slice(0, MAX_CATEGORY_NAME_CHARS);
+      const newId = randomUUID();
+      if (cat.id) idMap.set(String(cat.id), newId);
+      topRows.push({ id: newId, name, order: Number.isFinite(cat.order) ? cat.order : topRows.length, userId: user.id, parentId: null });
+    }
+    for (const cat of payload.categories) {
+      if (!cat || !cat.parentId || typeof cat.name !== "string" || !cat.name.trim()) continue;
+      const parentId = idMap.get(String(cat.parentId));
+      const name = cat.name.trim().slice(0, MAX_CATEGORY_NAME_CHARS);
+      if (!parentId) continue;
+      const key = `${parentId}/${name}`;
+      if (seenNames.has(key)) continue; // duplicate within file → unique constraint
+      seenNames.add(key);
+      const newId = randomUUID();
+      if (cat.id) idMap.set(String(cat.id), newId);
+      subRows.push({ id: newId, name, order: Number.isFinite(cat.order) ? cat.order : subRows.length, userId: user.id, parentId });
+    }
+
+    // In merge mode, uncategorized cards go after the existing inbox cards.
+    const inboxOffset =
+      mode === "merge" ? await prisma.card.count({ where: { userId: user.id, categoryId: null } }) : 0;
+
+    let skipped = 0;
+    let blobChars = 0;
+    const cardRows: any[] = [];
+    for (const card of payload.cards) {
+      try {
+        if (!card) throw new UserError("empty");
+        assertCardType(card.type);
+        assertContent(card.content);
+        if (!card.content) throw new UserError("empty content");
+
+        let content: string = card.content;
+        if (card.type === "API_KEY") {
+          if (content.startsWith("v1:")) {
+            decrypt(content); // must be decryptable with this deployment's key
+          } else if (/•/.test(content)) {
+            throw new UserError("masked key from an old export");
+          } else {
+            content = encrypt(content); // never store imported keys in plaintext
+          }
+        }
+        if (isBlobType(card.type)) {
+          assertBlobContent(content);
+          blobChars += content.length;
+        }
+
+        const categoryId = card.categoryId ? idMap.get(String(card.categoryId)) ?? null : null;
+        const order = Number.isFinite(card.order) ? card.order : 0;
+        cardRows.push({
+          id: randomUUID(),
+          type: card.type,
+          content,
+          title: cleanTitle(card.title),
+          metadata: cleanMetadata(card.metadata) ?? undefined,
+          order: categoryId ? order : order + inboxOffset,
+          categoryId,
+          userId: user.id,
+        });
+      } catch {
+        skipped++;
+      }
+    }
+
+    if (blobChars > 0) {
+      const used = mode === "replace" ? 0 : await userStorageBytes(user.id);
+      if (used + blobChars > STORAGE_QUOTA_MB * 1024 * 1024) {
+        throw new UserError(`Import would exceed the ${STORAGE_QUOTA_MB} MB storage limit.`);
+      }
+    }
+
+    // ── 2. Apply atomically: a failure leaves the existing workspace untouched. ──
+    await prisma.$transaction([
+      ...(mode === "replace"
+        ? [
+            prisma.card.deleteMany({ where: { userId: user.id } }),
+            prisma.category.deleteMany({ where: { userId: user.id } }),
+          ]
+        : []),
+      prisma.category.createMany({ data: topRows }),
+      prisma.category.createMany({ data: subRows }),
+      prisma.card.createMany({ data: cardRows }),
+    ]);
+
+    return {
+      success: true,
+      categories: topRows.length + subRows.length,
+      cards: cardRows.length,
+      skipped,
+    };
+  });
+}

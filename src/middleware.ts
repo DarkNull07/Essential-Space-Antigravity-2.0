@@ -22,6 +22,10 @@ export async function middleware(request: NextRequest) {
 
     const requestHeaders = new Headers(request.headers);
     requestHeaders.set("host", hostname);
+    // Never forward first-party credentials (Supabase session cookies, auth
+    // headers) to the third-party analytics host.
+    requestHeaders.delete("cookie");
+    requestHeaders.delete("authorization");
 
     url.protocol = "https";
     url.hostname = hostname;
@@ -64,9 +68,11 @@ export async function middleware(request: NextRequest) {
     }
   );
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  // getClaims() verifies the JWT locally when the project uses asymmetric
+  // signing keys (no Auth round trip) and refreshes the session if needed.
+  // With legacy symmetric keys it falls back to a getUser()-style check.
+  const { data: claimsData } = await supabase.auth.getClaims();
+  const user = claimsData?.claims?.sub ? claimsData.claims : null;
 
   const isLoginPage = request.nextUrl.pathname === "/login";
 
@@ -112,9 +118,10 @@ export const config = {
      * - _next/image    (image optimization)
      * - favicon.ico    (favicon)
      * - auth/callback  (auth flow redirects)
-     * - public files   (svg, png, jpg, jpeg, gif, webp)
+     * - manifest.webmanifest / robots.txt (must be public for browsers/crawlers)
+     * - public files   (svg, png, jpg, jpeg, gif, webp, ico, avif)
      * Note: /ingest/* is matched so that the middleware proxy catches it.
      */
-    "/((?!_next/static|_next/image|favicon.ico|auth/callback|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
+    "/((?!_next/static|_next/image|_vercel|favicon.ico|manifest.webmanifest|robots.txt|auth/callback|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|avif)$).*)",
   ],
 };

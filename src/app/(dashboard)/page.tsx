@@ -2,7 +2,7 @@ import { getCurrentUser, getCategories, getCards } from "@/lib/queries";
 import { redirect } from "next/navigation";
 import DashboardClient from "@/components/DashboardClient";
 
-export const revalidate = 0; // Dynamic rendering
+export const dynamic = "force-dynamic";
 
 export default async function Home() {
   const user = await getCurrentUser();
@@ -11,22 +11,18 @@ export default async function Home() {
     redirect("/login");
   }
 
+  // Cards come back already shaped for the client: API keys masked and
+  // image/file bytes replaced by lazy URLs (see toClientCard in lib/queries).
   const [categories, cards] = await Promise.all([
     getCategories(user.id),
     getCards(user.id),
   ]);
 
-  // Convert schema Card properties to match DashboardClient expectation
-  const formattedCards = cards.map((card) => ({
-    ...card,
-    metadata: card.metadata as any,
-  }));
-
   return (
     <DashboardClient
-      user={user}
+      user={{ id: user.id, email: user.email, selectedTheme: user.selectedTheme, theme: user.theme }}
       initialCategories={categories}
-      initialCards={formattedCards}
+      initialCards={cards}
     />
   );
 }

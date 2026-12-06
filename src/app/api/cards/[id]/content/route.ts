@@ -1,0 +1,58 @@
+import { NextResponse } from "next/server";
+import prisma from "@/lib/db";
+import { getAuthUser } from "@/lib/auth";
+
+export const runtime = "nodejs";
+
+// Streams the bytes of an IMAGE/FILE card that are stored as a data URL.
+// Keeping these out of the page payload means the dashboard HTML stays small
+// no matter how many images a user has; browsers fetch them lazily instead.
+export async function GET(
+  request: Request,
+  { params }: { params: Promise<{ id: string }> },
+) {
+  let userId: string;
+  try {
+    userId = (await getAuthUser()).id;
+  } catch {
+    return new NextResponse("Unauthorized", { status: 401 });
+  }
+
+  const { id } = await params;
+  const card = await prisma.card.findFirst({
+    where: { id, userId, type: { in: ["IMAGE", "FILE"] } },
+    select: { type: true, title: true, content: true },
+  });
+
+  const match = card?.content.match(/^data:([^;,]*)(;base64)?,(.*)$/s);
+  if (!card || !match) {
+    return new NextResponse("Not found", { status: 404 });
+  }
+
+  const [, rawMime, isBase64, payload] = match;
+  const mime = /^[\w.+-]+\/[\w.+-]+$/.test(rawMime) ? rawMime : "application/octet-stream";
+  const body = isBase64
+    ? Buffer.from(payload, "base64")
+    : Buffer.from(decodeURIComponent(payload), "utf8");
+
+  const wantsDownload = new URL(request.url).searchParams.has("download");
+  const isRasterImage = card.type === "IMAGE" && /^image\/(png|jpe?g|gif|webp|avif|bmp)$/i.test(mime);
+  const filename = (card.title || (card.type === "IMAGE" ? "image" : "file"))
+    .replace(/[\r\n"\\]/g, "")
+    .slice(0, 150);
+
+  return new NextResponse(new Uint8Array(body), {
+    status: 200,
+    headers: {
+      "Content-Type": mime,
+      "Content-Length": String(body.byteLength),
+      // URL carries ?v=<updatedAt>, so the private copy can be kept forever.
+      "Cache-Control": "private, max-age=31536000, immutable",
+      // Anything that isn't a plain raster image is downloaded, never rendered
+      // inline on our origin (blocks stored-XSS via HTML/SVG uploads).
+      "Content-Disposition": `${isRasterImage && !wantsDownload ? "inline" : "attachment"}; filename="${filename.replace(/[^\x20-\x7e]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+      "Content-Security-Policy": "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
