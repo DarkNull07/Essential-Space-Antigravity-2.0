@@ -303,9 +303,20 @@ export default function Canvas({
       for (let i = 0; i < blobCards.length; i += 4) {
         await Promise.all(
           blobCards.slice(i, i + 4).map(async (c) => {
-            const res = await fetch(`/api/cards/${c.id}/content`);
-            if (!res.ok) throw new Error(`Could not download "${c.title || "file"}" (${res.status})`);
-            c.content = await blobToDataUrl(await res.blob());
+            // Retry: one dropped connection shouldn't sink a whole backup.
+            for (let attempt = 1; ; attempt++) {
+              try {
+                const res = await fetch(`/api/cards/${c.id}/content`, { cache: "no-store" });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                c.content = await blobToDataUrl(await res.blob());
+                return;
+              } catch (err) {
+                if (attempt >= 3) {
+                  throw new Error(`Could not download "${c.title || "file"}": ${err instanceof Error ? err.message : err}`);
+                }
+                await new Promise((r) => setTimeout(r, 800 * attempt));
+              }
+            }
           })
         );
       }
@@ -320,7 +331,12 @@ export default function Canvas({
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (err) {
       console.error("Failed to export workspace data:", err);
-      await confirm({ title: "Export Failed", message: "Could not export your data. Please try again.", confirmLabel: "Close", mode: "alert" });
+      await confirm({
+        title: "Export Failed",
+        message: err instanceof Error && err.message.startsWith("Could not download") ? `${err.message}. Please try again.` : "Could not export your data. Please try again.",
+        confirmLabel: "Close",
+        mode: "alert",
+      });
     }
   };
 
