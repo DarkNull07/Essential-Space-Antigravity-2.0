@@ -952,6 +952,10 @@ export default function Canvas({
           <div className="relative h-10" ref={profileMenuRef}>
             <button
               ref={profileTriggerRef}
+              type="button"
+              aria-label="Account menu"
+              aria-haspopup="menu"
+              aria-expanded={showProfileMenu}
               onClick={() => {
                 setShowProfileMenu(!showProfileMenu);
                 setShowThemeMenu(false);
