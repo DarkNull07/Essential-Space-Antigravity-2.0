@@ -24,7 +24,8 @@ import { restrictToWindowEdges } from "@dnd-kit/modifiers";
 import Card from "./Card";
 import { createCard, updateCardsOrder, updateUserTheme, deleteUserAccount, renameCategory, getLiveStorageMetrics, createCategory, importUserData, exportUserData } from "@/app/actions";
 import { unwrap } from "@/lib/action-result";
-import { blobToDataUrl, dataUrlToBlob, prepareUpload, uploadToStorage } from "@/lib/upload";
+import { dataUrlToBlob, prepareUpload, uploadToStorage } from "@/lib/upload";
+import { ExportError, inlineCardFiles, isExportableBlob } from "@/lib/export-files";
 import { STORAGE_QUOTA_MB } from "@/lib/limits";
 import { createClient } from "@/lib/supabase/client";
 import { useConfirm } from "./ConfirmDialog";
@@ -127,6 +128,8 @@ export default function Canvas({
   const supabase = createClient();
   const [showThemeMenu, setShowThemeMenu] = useState(false);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
+  // null = idle; total 0 = fetching the workspace; otherwise files downloaded so far.
+  const [exportStatus, setExportStatus] = useState<{ done: number; total: number } | null>(null);
   const confirm = useConfirm();
   const shouldReduceMotion = useReducedMotion();
 
@@ -292,33 +295,33 @@ export default function Canvas({
   };
 
   const handleExportData = async () => {
-    setShowProfileMenu(false);
+    if (exportStatus) return; // an export is already running
+    setExportStatus({ done: 0, total: 0 });
     try {
       // Fetched from the server: the client copy has masked API keys and only
       // URLs for images/files, so exporting it produced unrestorable backups.
       const data = await exportUserData();
-      // Image/file cards come back as Storage refs: download each one and
-      // inline it so the backup works on its own.
-      const blobCards = data.cards.filter((c) => c.content.startsWith("sb:"));
-      for (let i = 0; i < blobCards.length; i += 4) {
-        await Promise.all(
-          blobCards.slice(i, i + 4).map(async (c) => {
-            // Retry: one dropped connection shouldn't sink a whole backup.
-            for (let attempt = 1; ; attempt++) {
-              try {
-                const res = await fetch(`/api/cards/${c.id}/content`, { cache: "no-store" });
-                if (!res.ok) throw new Error(`HTTP ${res.status}`);
-                c.content = await blobToDataUrl(await res.blob());
-                return;
-              } catch (err) {
-                if (attempt >= 3) {
-                  throw new Error(`Could not download "${c.title || "file"}": ${err instanceof Error ? err.message : err}`);
-                }
-                await new Promise((r) => setTimeout(r, 800 * attempt));
-              }
-            }
-          })
-        );
+      // Image/file cards come back as Storage refs: download each one (with
+      // retries) and inline it so the backup works on its own.
+      const fileCards = data.cards.filter(isExportableBlob);
+      if (fileCards.length > 0) {
+        setExportStatus({ done: 0, total: fileCards.length });
+        const failures = await inlineCardFiles(fileCards, (done, total) => setExportStatus({ done, total }));
+        if (failures.length > 0) {
+          // Never silently drop data from a backup: say what is missing and let
+          // the user choose between a partial backup and trying again later.
+          const shown = failures.slice(0, 5).map((f) => `• "${f.title}": ${f.reason}`).join("\n");
+          const more = failures.length > 5 ? `\n…and ${failures.length - 5} more` : "";
+          const proceed = await confirm({
+            title: "Some files couldn't be included",
+            message: `${failures.length} of ${fileCards.length} file(s) could not be downloaded:\n\n${shown}${more}\n\nExport everything else anyway?`,
+            confirmLabel: "Export anyway",
+            cancelLabel: "Cancel",
+          });
+          if (!proceed) return;
+          const failedIds = new Set(failures.map((f) => f.id));
+          data.cards = data.cards.filter((c) => !failedIds.has(c.id));
+        }
       }
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
@@ -333,10 +336,13 @@ export default function Canvas({
       console.error("Failed to export workspace data:", err);
       await confirm({
         title: "Export Failed",
-        message: err instanceof Error && err.message.startsWith("Could not download") ? `${err.message}. Please try again.` : "Could not export your data. Please try again.",
+        message: err instanceof ExportError ? err.message : "Could not export your data. Please try again.",
         confirmLabel: "Close",
         mode: "alert",
       });
+    } finally {
+      setExportStatus(null);
+      setShowProfileMenu(false); // stays open while running so progress is visible
     }
   };
 
@@ -1037,11 +1043,16 @@ export default function Canvas({
                   <div className="grid grid-cols-1 gap-2 pt-1">
                     <button
                       onClick={handleExportData}
-                      className="w-full text-left px-2.5 py-1.5 border border-foreground/20 font-mono text-[10px] uppercase bg-background hover:bg-muted text-foreground flex items-center justify-between transition-colors cursor-pointer"
+                      disabled={exportStatus !== null}
+                      className="w-full text-left px-2.5 py-1.5 border border-foreground/20 font-mono text-[10px] uppercase bg-background hover:bg-muted text-foreground flex items-center justify-between transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-wait"
                     >
                       <span className="flex items-center gap-1.5">
                         <Download className="w-3 h-3 text-accent" />
-                        Export Data
+                        {exportStatus
+                          ? exportStatus.total > 0
+                            ? `Exporting ${exportStatus.done}/${exportStatus.total}`
+                            : "Exporting…"
+                          : "Export Data"}
                       </span>
                     </button>
                     <button

@@ -16,6 +16,13 @@ export function isStorageRef(content: string | null | undefined): boolean {
   return typeof content === "string" && content.startsWith(STORAGE_REF_PREFIX);
 }
 
+// A card whose bytes live in Storage. The type check matters: a TEXT note
+// can legitimately start with "sb:" and must never be treated as a file
+// (copied, deleted from Storage, …).
+export function isStoredFile(card: { type: string; content: string | null | undefined }): boolean {
+  return (card.type === "IMAGE" || card.type === "FILE") && isStorageRef(card.content);
+}
+
 export function refToPath(content: string) {
   return content.slice(STORAGE_REF_PREFIX.length);
 }
@@ -111,7 +118,9 @@ export async function sweepOrphans(userId: string, minAgeMinutes = 60) {
       AND o.created_at < now() - make_interval(mins => ${minAgeMinutes}::int)
       AND NOT EXISTS (
         SELECT 1 FROM public."Card" c
-        WHERE c."userId" = ${userId} AND c.content = ${STORAGE_REF_PREFIX} || o.name
+        WHERE c."userId" = ${userId}
+          AND c.type IN ('IMAGE', 'FILE')
+          AND c.content = ${STORAGE_REF_PREFIX} || o.name
       )`;
   await removeObjects(rows.map((r) => r.name));
   return rows.length;
