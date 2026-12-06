@@ -241,14 +241,31 @@ export async function renameCategory(id: string, name: string): Promise<ActionRe
 
 // ─── Cards ───────────────────────────────────────────────────────────────────
 
-export async function createCard(
-  type: CardTypeName,
-  content: string,
-  categoryId: string | null,
-  title?: string,
-  metadata?: any
-): Promise<ActionResult<ClientCard>> {
+// Large values (data URLs, long notes) are passed inside an OBJECT argument.
+// React's server-action decoder counts every string inside a multi-element
+// argument list toward a fixed 1,000,000-character limit ("Maximum array
+// nesting exceeded"), which Next.js does not let us raise. Strings nested in
+// an object are not counted, so object arguments allow uploads up to the
+// bodySizeLimit configured in next.config.ts.
+export type CreateCardInput = {
+  type: CardTypeName;
+  content: string;
+  categoryId: string | null;
+  title?: string;
+  metadata?: any;
+};
+
+export type UpdateCardInput = {
+  content: string;
+  title?: string | null;
+  metadata?: any;
+};
+
+export async function createCard(input: CreateCardInput): Promise<ActionResult<ClientCard>> {
   return run(async () => {
+    if (!input || typeof input !== "object") throw new UserError("Invalid card");
+    const { type, content, title, metadata } = input;
+    const categoryId = input.categoryId ?? null;
     const user = await getAuthUser();
     assertCardType(type);
     assertContent(content);
@@ -361,13 +378,10 @@ export async function deleteCard(id: string) {
 // Update an existing card's content, title, and metadata.
 // For IMAGE/FILE cards the client only holds a URL, so content is kept as-is
 // unless a fresh data URL is supplied (e.g. editing a text file).
-export async function updateCard(
-  id: string,
-  content: string,
-  title?: string | null,
-  metadata?: any
-): Promise<ActionResult<ClientCard>> {
+export async function updateCard(id: string, patch: UpdateCardInput): Promise<ActionResult<ClientCard>> {
   return run(async () => {
+    if (!patch || typeof patch !== "object") throw new UserError("Invalid update");
+    const { content, title, metadata } = patch;
     const user = await getAuthUser();
     assertContent(content);
 

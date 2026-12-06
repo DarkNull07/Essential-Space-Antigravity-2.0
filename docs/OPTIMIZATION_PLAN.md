@@ -66,6 +66,8 @@ Items are in priority order. Status: ✅ done in this pass · 🟡 needs your ap
 
 - **Editing an API-key card through the pencil editor destroyed the key**: the editor showed the masked value (`sk_l••••abcd`) and Save re-encrypted that mask over the real secret, even if only the title changed. Now the field is a blank "replace key" input; blank or masked input keeps the stored key ✅
 
+- **Uploads over ~750 KB still failed after the first deploy (found in live testing)**: React's server-action decoder (bundled with Next 15.5.29) counts every string inside a multi-element argument list toward a fixed 1,000,000-character limit and throws "Maximum array nesting exceeded", regardless of `bodySizeLimit`. `createCard` / `updateCard` now take an object argument (strings in objects are not counted) ✅
+
 ## Results (measured)
 
 | Metric | Before | After |
