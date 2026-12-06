@@ -1,10 +1,17 @@
 "use client";
 
-import { MAX_IMAGE_DIMENSION, MAX_UPLOAD_BYTES } from "./limits";
+import { createClient } from "@/lib/supabase/client";
+import {
+  MAX_IMAGE_DIMENSION,
+  MAX_UPLOAD_BYTES,
+  STORAGE_BUCKET,
+  STORAGE_QUOTA_MB,
+  STORAGE_REF_PREFIX,
+} from "./limits";
 
 export type PreparedUpload = {
   kind: "IMAGE" | "FILE";
-  dataUrl: string;
+  blob: Blob;
   name: string;
   metadata: { size: number; mimeType: string; width?: number; height?: number };
 };
@@ -16,7 +23,7 @@ export function formatBytes(bytes?: number) {
   return `${(bytes / 1048576).toFixed(1)} MB`;
 }
 
-function blobToDataUrl(blob: Blob): Promise<string> {
+export function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result as string);
@@ -88,7 +95,7 @@ export async function prepareUpload(file: File, displayName?: string): Promise<P
     }
     return {
       kind: "IMAGE",
-      dataUrl: await blobToDataUrl(blob),
+      blob,
       name,
       metadata: { size: blob.size, width, height, mimeType: blob.type || file.type },
     };
@@ -99,8 +106,45 @@ export async function prepareUpload(file: File, displayName?: string): Promise<P
   }
   return {
     kind: "FILE",
-    dataUrl: await blobToDataUrl(file),
+    blob: file,
     name,
     metadata: { size: file.size, mimeType: file.type || "application/octet-stream" },
   };
+}
+
+// Decode a data URL without fetch() (the CSP's connect-src has no data:).
+export function dataUrlToBlob(dataUrl: string): Blob {
+  const match = dataUrl.match(/^data:([^;,]*)((?:;[\w=.+-]+)*?)(;base64)?,(.*)$/s);
+  if (!match) throw new Error("Invalid data URL");
+  const [, mime, , isBase64, payload] = match;
+  if (!isBase64) return new Blob([decodeURIComponent(payload)], { type: mime || "text/plain" });
+  const bin = atob(payload);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type: mime || "application/octet-stream" });
+}
+
+// Upload straight from the browser to the private Storage bucket, into the
+// signed-in user's own folder (enforced by RLS, which also refuses uploads
+// once the quota is used up). Returns the `sb:` reference to save on a card.
+export async function uploadToStorage(userId: string, blob: Blob, name = "file"): Promise<string> {
+  const path = `${userId}/${crypto.randomUUID()}`;
+  const { error } = await createClient()
+    .storage.from(STORAGE_BUCKET)
+    .upload(path, blob, {
+      contentType: blob.type || "application/octet-stream",
+      upsert: false,
+      cacheControl: "31536000",
+    });
+  if (error) {
+    const msg = String(error.message || "");
+    if (/row-level security|violates|unauthori[sz]ed|403/i.test(msg)) {
+      throw new Error(`Storage limit reached (${STORAGE_QUOTA_MB} MB). Delete some images or files first.`);
+    }
+    if (/maximum allowed size|too large|413/i.test(msg)) {
+      throw new Error(`"${name}" is larger than ${formatBytes(MAX_UPLOAD_BYTES)}.`);
+    }
+    throw new Error(`Could not upload "${name}": ${msg || "network error"}`);
+  }
+  return STORAGE_REF_PREFIX + path;
 }
