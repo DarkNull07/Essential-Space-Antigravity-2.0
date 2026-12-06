@@ -118,6 +118,9 @@ function SortableCategoryItem({
 
         {/* Delete Category */}
         <button
+          type="button"
+          aria-label={`Delete category ${category.name}`}
+          title="Delete category"
           onClick={(e) => {
             e.stopPropagation();
             onDelete(category.id);
@@ -447,6 +450,7 @@ export default function Sidebar({
           />
           <button
             type="submit"
+            aria-label="Add category"
             disabled={addingCat}
             className="bg-accent text-accent-foreground border-2 border-foreground p-2.5 shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none transition-all flex items-center justify-center cursor-pointer"
           >
