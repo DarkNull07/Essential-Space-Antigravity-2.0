@@ -32,4 +32,4 @@ export const MAX_CATEGORY_NAME_CHARS = 80;
 export const MAX_METADATA_CHARS = 64 * 1024;
 
 // Per-user storage quota shown in the profile menu and enforced on uploads.
-export const STORAGE_QUOTA_MB = 10;
+export const STORAGE_QUOTA_MB = 50;
