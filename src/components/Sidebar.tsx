@@ -20,7 +20,8 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { restrictToVerticalAxis } from "@dnd-kit/modifiers";
-import { createCategory, deleteCategory, updateCategoryOrder } from "@/app/actions";
+import { createCategory, deleteCategory, updateCategoriesOrder } from "@/app/actions";
+import { unwrap } from "@/lib/action-result";
 import Logo from "@/components/Logo";
 import { useConfirm } from "./ConfirmDialog";
 import Link from "next/link";
@@ -42,6 +43,7 @@ interface SidebarProps {
   onSelectCategory: (id: string | null) => void;
   onSelectSubcategory: (id: string | null) => void;
   onCategoriesChange: (categories: Category[]) => void;
+  onCategoriesDeleted?: (ids: string[]) => void;
   uploadProgress: { filename: string; progress: number } | null;
   theme?: string;
 }
@@ -144,6 +146,7 @@ export default function Sidebar({
   onSelectCategory,
   onSelectSubcategory,
   onCategoriesChange,
+  onCategoriesDeleted,
   uploadProgress,
   theme = "light-gold",
 }: SidebarProps) {
@@ -194,7 +197,7 @@ export default function Sidebar({
     onCategoriesChange(updatedCategories);
 
     try {
-      await updateCategoryOrder(reorderedTopLevel.map((c) => String(c.id)));
+      await updateCategoriesOrder(reorderedTopLevel.map((c) => String(c.id)));
     } catch (err) {
       console.error("Error updating category order in DB:", err);
     }
@@ -230,7 +233,7 @@ export default function Sidebar({
     onCategoriesChange(updatedCategories);
 
     try {
-      await updateCategoryOrder(reorderedSubcats.map((c) => String(c.id)));
+      await updateCategoriesOrder(reorderedSubcats.map((c) => String(c.id)));
     } catch (err) {
       console.error("Error updating subcategory order in DB:", err);
     }
@@ -242,12 +245,17 @@ export default function Sidebar({
 
     setAddingCat(true);
     try {
-      const created = await createCategory(newCatName.trim());
+      const created = unwrap(await createCategory(newCatName.trim()));
       onCategoriesChange([...categories, created]);
       setNewCatName("");
     } catch (err: any) {
       console.error("Error adding category:", err);
-      alert("A category with this name already exists. Please choose a unique name.");
+      await confirm({
+        title: "Could Not Add Category",
+        message: err instanceof Error ? err.message : "Please choose a unique name.",
+        confirmLabel: "OK",
+        mode: "alert",
+      });
     } finally {
       setAddingCat(false);
     }
@@ -262,9 +270,10 @@ export default function Sidebar({
     });
     if (confirmed) {
       try {
-        await deleteCategory(id);
-        const filtered = categories.filter((c) => c.id !== id);
-        onCategoriesChange(filtered);
+        const { deletedIds } = await deleteCategory(id);
+        // Subcategories are removed with their parent and their cards become
+        // uncategorized — mirror that locally (no full-page revalidation now).
+        onCategoriesDeleted?.(deletedIds);
         if (activeCategoryId === id) {
           onSelectCategory(null);
         }

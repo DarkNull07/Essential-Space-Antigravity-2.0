@@ -10,6 +10,10 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   maximumScale: 5,
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#F9F9FB" },
+    { media: "(prefers-color-scheme: dark)", color: "#0B0C10" },
+  ],
 };
 
 const syne = Syne({
@@ -31,11 +35,28 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Essential Space",
-  description: "Premium digital canvas for capturing, archiving, and categorizing drag-and-drop assets",
-  icons: {
-    icon: "/essential_space_logo.svg",
+  ...(process.env.NEXT_PUBLIC_SITE_URL ? { metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL) } : {}),
+  title: {
+    default: "Essential Space",
+    template: "%s · Essential Space",
   },
+  description: "Premium digital canvas for capturing, archiving, and categorizing drag-and-drop assets",
+  applicationName: "Essential Space",
+  icons: {
+    icon: [
+      { url: "/essential_space_logo.svg", type: "image/svg+xml" },
+      { url: "/icon-48.png", sizes: "48x48", type: "image/png" },
+      { url: "/icon-256.png", sizes: "256x256", type: "image/png" },
+    ],
+    apple: [{ url: "/icon-256.png", sizes: "256x256" }],
+  },
+  openGraph: {
+    title: "Essential Space",
+    description: "Premium digital canvas for capturing, archiving, and categorizing drag-and-drop assets",
+    images: [{ url: "/icon-1024.png", width: 1024, height: 1024 }],
+  },
+  // Private workspace app: keep it out of search results.
+  robots: { index: false, follow: false },
 };
 
 export default async function RootLayout({

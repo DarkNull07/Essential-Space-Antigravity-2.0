@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
 import { Loader2, Copy, FolderPlus, ArrowRightLeft, Check } from "lucide-react";
 import { duplicateCard, moveCardToCategory } from "@/app/actions";
+import { unwrap } from "@/lib/action-result";
 import { useConfirm } from "./ConfirmDialog";
 import { Category } from "./CategoryPicker";
 
@@ -72,7 +73,7 @@ export default function NotepadModal({
     if (actionLoading) return;
     setActionLoading(true);
     try {
-      const duplicated = await duplicateCard(card.id);
+      const duplicated = unwrap(await duplicateCard(card.id));
       if (onCardCreated) {
         onCardCreated(duplicated);
       }
@@ -95,12 +96,12 @@ export default function NotepadModal({
     setActionLoading(true);
     try {
       if (pickerMode === "copy") {
-        const copiedCard = await duplicateCard(card.id, selectedCategoryId);
+        const copiedCard = unwrap(await duplicateCard(card.id, selectedCategoryId));
         if (onCardCreated) {
           onCardCreated(copiedCard);
         }
       } else if (pickerMode === "move") {
-        const movedCard = await moveCardToCategory(card.id, selectedCategoryId);
+        const movedCard = unwrap(await moveCardToCategory(card.id, selectedCategoryId));
         if (onCardUpdate) {
           onCardUpdate(movedCard);
         }
@@ -231,6 +232,22 @@ export default function NotepadModal({
                   />
                 </div>
               </>
+            ) : cardType === "IMAGE" ? (
+              <div className="flex-1" />
+            ) : cardType === "API_KEY" ? (
+              <div className="space-y-1">
+                <label className="font-mono text-[9px] uppercase tracking-wider text-muted-foreground font-bold">
+                  Replace Secret Key (leave blank to keep the current key)
+                </label>
+                <input
+                  type="password"
+                  autoComplete="off"
+                  placeholder="••••••••••••"
+                  value={content}
+                  onChange={(e) => setContent(e.target.value)}
+                  className="ph-no-capture w-full bg-background border-2 border-foreground px-3 py-2 font-mono text-xs focus:outline-none focus:ring-1 focus:ring-accent placeholder:text-foreground/50 h-10"
+                />
+              </div>
             ) : (
               <div className="flex-1 flex flex-col min-h-0 space-y-1">
                 <label className="font-mono text-[9px] uppercase tracking-wider text-muted-foreground font-bold">

@@ -51,9 +51,14 @@ export default function LoginPage() {
   const handleStatusCheck = async (e: React.MouseEvent) => {
     e.preventDefault();
     try {
-      // Run an ultra-lightweight, zero-cost database query to verify connectivity
-      const { error } = await supabase.from('cards').select('id').limit(1);
-      if (error) throw error;
+      // Ping Supabase Auth's health endpoint. (The old check queried a table
+      // named 'cards' that doesn't exist, so it always reported OFFLINE.)
+      const res = await fetch(`${process.env.NEXT_PUBLIC_SUPABASE_URL}/auth/v1/health`, {
+        headers: { apikey: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY! },
+        cache: "no-store",
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       
       // SUCCESS: Database is fully operational
       setSystemNotice({
@@ -210,7 +215,9 @@ export default function LoginPage() {
         setMessage({ type: "error", text: error.message });
       } else {
         setAuthView('signin');
-        alert("PASSWORD SUCCESSFULLY UPDATED. PLEASE SIGN IN WITH YOUR NEW PASSWORD.");
+        setPassword("");
+        setConfirmPassword("");
+        setMessage({ type: "success", text: "PASSWORD SUCCESSFULLY UPDATED. PLEASE SIGN IN WITH YOUR NEW PASSWORD." });
       }
     } catch (err: any) {
       setMessage({ type: "error", text: err.message || "An unexpected error occurred." });

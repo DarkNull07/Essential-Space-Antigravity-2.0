@@ -1,21 +1,22 @@
+import { cache } from "react";
 import { createClient } from "@/lib/supabase/server";
 
-// Lightweight auth identity used by every server action.
-// Returns ONLY what actions need (id/email) from the auth token check.
-// No Prisma call here -> removes one cross-region DB round trip per action.
-// Profile creation now lives in getCurrentUser() (runs once on page load).
+// Lightweight auth identity used by every server action and server component.
+// Returns ONLY what callers need (id/email). No Prisma call here.
 export type AuthUser = { id: string; email: string };
 
-export async function getAuthUser(): Promise<AuthUser> {
+// getClaims() validates the session JWT. With asymmetric signing keys this is
+// a local WebCrypto check (no network); with the legacy shared secret it falls
+// back to asking the Auth server, same as getUser(). Wrapped in React cache()
+// so one render pass (layout + page) verifies the token only once.
+export const getAuthUser = cache(async (): Promise<AuthUser> => {
   const supabase = await createClient();
-  const {
-    data: { user },
-    error,
-  } = await supabase.auth.getUser();
+  const { data, error } = await supabase.auth.getClaims();
+  const claims = data?.claims;
 
-  if (error || !user || !user.email) {
+  if (error || !claims?.sub || typeof claims.email !== "string" || !claims.email) {
     throw new Error("Unauthorized");
   }
 
-  return { id: user.id, email: user.email };
-}
+  return { id: claims.sub, email: claims.email };
+});

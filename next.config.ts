@@ -8,7 +8,20 @@ const supabaseHostname = supabaseUrl
   ? new URL(supabaseUrl).hostname
   : "MISSING_NEXT_PUBLIC_SUPABASE_URL";
 
+const isDev = process.env.NODE_ENV !== "production";
+
 const nextConfig: NextConfig = {
+  poweredByHeader: false,
+
+  experimental: {
+    // Image/file uploads travel as data URLs through server actions. Matches
+    // MAX_UPLOAD_BYTES in src/lib/limits.ts (2.5 MB raw ≈ 3.4 MB base64) and
+    // stays below Vercel's 4.5 MB serverless request limit.
+    serverActions: { bodySizeLimit: "4mb" },
+    // Tree-shake icon/animation barrels so only used exports ship.
+    optimizePackageImports: ["lucide-react", "framer-motion"],
+  },
+
   // Required so that /ingest/:path* rewrites work without Next.js
   // appending a trailing slash and breaking the proxy path match.
   skipTrailingSlashRedirect: true,
@@ -41,7 +54,8 @@ const nextConfig: NextConfig = {
             key: "Content-Security-Policy",
             value: [
               "default-src 'self';",
-              "script-src 'self' 'unsafe-eval' 'unsafe-inline';",
+              // 'unsafe-eval' is only needed by the dev server (React Refresh).
+              `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""};`,
               "style-src 'self' 'unsafe-inline';",
               `img-src 'self' data: https://${supabaseHostname} https://www.google.com https://*.gstatic.com https://*.ytimg.com https://*.youtube.com;`,
               "font-src 'self' data: https://fonts.googleapis.com https://fonts.gstatic.com;",

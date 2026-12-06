@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo, useCallback } from "react";
 import Sidebar from "./Sidebar";
 import Canvas from "./Canvas";
 import { ConfirmProvider } from "./ConfirmDialog";
@@ -51,18 +51,19 @@ export default function DashboardClient({
     setActiveSubcategoryId(null);
   };
 
-  // Synchronize state when initialCategories / initialCards change from server side (router.refresh())
-  useEffect(() => {
-    setCategories(initialCategories);
-  }, [initialCategories]);
+  // Server actions no longer revalidate the page, so client state is the
+  // source of truth after the initial render (no server→client resync that
+  // could overwrite in-flight optimistic edits).
 
-  useEffect(() => {
-    setCards(initialCards);
-  }, [initialCards]);
-
-  useEffect(() => {
-    setTheme(user.theme || user.selectedTheme);
-  }, [user.theme, user.selectedTheme]);
+  const handleCategoriesDeleted = useCallback((ids: string[]) => {
+    const removed = new Set(ids);
+    setCategories((prev) => prev.filter((c) => !removed.has(c.id)));
+    setCards((prev) =>
+      prev.map((c) => (c.categoryId && removed.has(c.categoryId) ? { ...c, categoryId: null } : c))
+    );
+    setActiveCategoryId((prev) => (prev && removed.has(prev) ? null : prev));
+    setActiveSubcategoryId((prev) => (prev && removed.has(prev) ? null : prev));
+  }, []);
 
   // Dynamically update document element attributes on client side
   useEffect(() => {
@@ -80,14 +81,15 @@ export default function DashboardClient({
     progress: number;
   } | null>(null);
 
-  // Compute card counts dynamically
-  const cardCounts = categories.reduce(
-    (acc, cat) => {
-      acc[cat.id] = cards.filter((c) => c.categoryId === cat.id).length;
-      return acc;
-    },
-    { all: cards.length } as Record<string, number>
-  );
+  // Card counts per category in a single pass.
+  const cardCounts = useMemo(() => {
+    const counts: Record<string, number> = { all: cards.length };
+    for (const cat of categories) counts[cat.id] = 0;
+    for (const card of cards) {
+      if (card.categoryId && card.categoryId in counts) counts[card.categoryId]++;
+    }
+    return counts;
+  }, [cards, categories]);
 
   const activeCategory = activeCategoryId
     ? categories.find((c) => c.id === activeCategoryId) || null
@@ -104,6 +106,7 @@ export default function DashboardClient({
           onSelectCategory={handleSelectCategory}
           onSelectSubcategory={setActiveSubcategoryId}
           onCategoriesChange={setCategories}
+          onCategoriesDeleted={handleCategoriesDeleted}
           uploadProgress={uploadProgress}
           theme={theme}
         />

@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef, useCallback } from "react";
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
-import posthog from "posthog-js";
+import { analytics } from "@/lib/analytics";
 import {
   DndContext,
   rectIntersection,
@@ -22,7 +22,10 @@ import {
 import { Plus, Link2, Type, FileText, ArrowRight, Loader2, User, LogOut, Palette, Sun, Moon, Download, Upload, Pencil, CheckSquare, Key, Search, X } from "lucide-react";
 import { restrictToWindowEdges } from "@dnd-kit/modifiers";
 import Card from "./Card";
-import { createCard, updateCardsOrder, updateCard, updateUserTheme, deleteUserAccount, renameCategory, getLiveStorageMetrics, createCategory, importUserData } from "@/app/actions";
+import { createCard, updateCardsOrder, updateUserTheme, deleteUserAccount, renameCategory, getLiveStorageMetrics, createCategory, importUserData, exportUserData } from "@/app/actions";
+import { unwrap } from "@/lib/action-result";
+import { prepareUpload } from "@/lib/upload";
+import { STORAGE_QUOTA_MB } from "@/lib/limits";
 import { createClient } from "@/lib/supabase/client";
 import { useConfirm } from "./ConfirmDialog";
 import { sanitizeTitle } from "@/lib/utils";
@@ -180,13 +183,13 @@ export default function Canvas({
         })
         .catch((err) => {
           console.error("Error fetching live storage metrics:", err);
-          setLiveStorageMB(0.01);
+          setLiveStorageMB(null);
         });
     }
   }, [showProfileMenu]);
 
-  const realMB = liveStorageMB !== null ? liveStorageMB : 0.01;
-  const maxStorageMB = 10.00;
+  const realMB = liveStorageMB ?? 0;
+  const maxStorageMB = STORAGE_QUOTA_MB;
   const storagePercentage = Math.min(100, Math.round((realMB / maxStorageMB) * 100));
 
   const [isRenameModalOpen, setIsRenameModalOpen] = useState(false);
@@ -220,11 +223,11 @@ export default function Canvas({
     onCategoriesChange(categories.map((c) => (c.id === targetId ? { ...c, name: trimmed } : c)));
     setIsRenameModalOpen(false);
     try {
-      await renameCategory(targetId, trimmed);
+      unwrap(await renameCategory(targetId, trimmed));
     } catch (err) {
       console.error("Failed to rename category:", err);
       onCategoriesChange(prevCategories);
-      await confirm({ title: "Rename Failed", message: "Failed to rename category. Please make sure the name is unique.", confirmLabel: "OK", mode: "alert" });
+      await confirm({ title: "Rename Failed", message: err instanceof Error ? err.message : "Failed to rename category.", confirmLabel: "OK", mode: "alert" });
     } finally {
       setRenaming(false);
     }
@@ -236,7 +239,7 @@ export default function Canvas({
 
     setCreatingSub(true);
     try {
-      const created = await createCategory(newSubName.trim(), activeCategory.id);
+      const created = unwrap(await createCategory(newSubName.trim(), activeCategory.id));
       onCategoriesChange([...categories, created]);
       setActiveSubcategoryId(created.id);
       setNewSubName("");
@@ -282,22 +285,30 @@ export default function Canvas({
   };
 
   const handleLogout = async () => {
-    posthog.reset(); // detach PostHog session before the auth cookie is cleared
+    analytics.reset(); // detach PostHog session before the auth cookie is cleared
     await supabase.auth.signOut();
     window.location.reload();
   };
 
-  const handleExportData = () => {
-    // JSON snapshot of user cards/categories
-    const dataStr = JSON.stringify({ categories, cards }, null, 2);
-    const dataUri = 'data:application/json;charset=utf-8,' + encodeURIComponent(dataStr);
-    const exportFileDefaultName = 'essential_space_backup.json';
-
-    const linkElement = document.createElement('a');
-    linkElement.setAttribute('href', dataUri);
-    linkElement.setAttribute('download', exportFileDefaultName);
-    linkElement.click();
+  const handleExportData = async () => {
     setShowProfileMenu(false);
+    try {
+      // Fetched from the server: the client copy has masked API keys and only
+      // URLs for images/files, so exporting it produced unrestorable backups.
+      const data = await exportUserData();
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `essential_space_backup_${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      console.error("Failed to export workspace data:", err);
+      await confirm({ title: "Export Failed", message: "Could not export your data. Please try again.", confirmLabel: "Close", mode: "alert" });
+    }
   };
 
   const handleImportDataClick = () => {
@@ -323,13 +334,18 @@ export default function Canvas({
             cancelLabel: "Cancel",
           });
 
-          if (choice === "confirm" || choice === true) {
-            await importUserData(payload, "merge");
+          const mode = choice === "confirm" || choice === true ? "merge" : choice === "secondary" ? "replace" : null;
+          if (mode) {
+            const result = unwrap(await importUserData(payload, mode));
             setShowProfileMenu(false);
-            window.location.reload();
-          } else if (choice === "secondary") {
-            await importUserData(payload, "replace");
-            setShowProfileMenu(false);
+            if (result?.skipped) {
+              await confirm({
+                title: "Import Complete",
+                message: `Imported ${result.cards} cards and ${result.categories} categories. ${result.skipped} item(s) were skipped because they were invalid or could not be restored (e.g. masked API keys from an older backup).`,
+                confirmLabel: "OK",
+                mode: "alert",
+              });
+            }
             window.location.reload();
           }
         } catch (err: any) {
@@ -424,9 +440,9 @@ export default function Canvas({
     };
   }, [showThemeMenu, showProfileMenu]);
 
-  useEffect(() => {
-    activeCategoryIdRef.current = activeCategory ? activeCategory.id : null;
-  }, [activeCategory]);
+  const activeSubcategoryIdRef = useRef<string | null>(null);
+  activeCategoryIdRef.current = activeCategory ? activeCategory.id : null;
+  activeSubcategoryIdRef.current = activeSubcategoryId;
 
   // Auto-expanding textarea handler (Constraint 1)
   useEffect(() => {
@@ -451,11 +467,55 @@ export default function Canvas({
     })
   );
 
-  const formatBytes = (bytes: number) => {
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1048576) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / 1048576).toFixed(1)} MB`;
+  // Shared upload pipeline for drag-and-drop and clipboard paste.
+  // Images are compressed client-side first; files are saved sequentially so
+  // the server assigns `order` correctly (parallel uploads race on count()).
+  const uploadFiles = async (
+    files: File[],
+    label: string,
+    nameFor?: (file: File, index: number) => string,
+  ) => {
+    if (files.length === 0) return;
+    onUploadStart(`${files.length} ${label}`);
+    onUploadProgress(5);
+
+    const catId = activeSubcategoryIdRef.current ?? activeCategoryIdRef.current;
+    const createdCards: CardType[] = [];
+    const failed: string[] = [];
+
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      try {
+        const prepared = await prepareUpload(file, nameFor?.(file, i));
+        const created = unwrap(
+          await createCard(prepared.kind, prepared.dataUrl, catId, prepared.name, prepared.metadata)
+        );
+        createdCards.push(created);
+      } catch (err) {
+        console.error(`Failed to upload "${file.name}":`, err);
+        failed.push(err instanceof Error ? err.message : file.name);
+      }
+      onUploadProgress(5 + Math.round(((i + 1) / files.length) * 95));
+    }
+
+    if (createdCards.length > 0) {
+      onCardsChange((prev) => [...prev, ...createdCards]);
+    }
+    onUploadEnd();
+
+    if (failed.length > 0) {
+      await confirm({
+        title: createdCards.length > 0 ? "Some Uploads Failed" : "Upload Failed",
+        message: `${createdCards.length} saved, ${failed.length} failed:\n\n${failed.join("\n")}`,
+        confirmLabel: "Close",
+        mode: "alert",
+      });
+    }
   };
+  // Window listeners are attached once; the ref always points at the latest
+  // closure so they see the current category without re-subscribing.
+  const uploadFilesRef = useRef(uploadFiles);
+  uploadFilesRef.current = uploadFiles;
 
   // Drag over window listener for native files (Phase 5)
   useEffect(() => {
@@ -501,7 +561,7 @@ export default function Canvas({
       }
     };
 
-    const handleDrop = async (e: DragEvent) => {
+    const handleDrop = (e: DragEvent) => {
       const target = e.target as HTMLElement;
       const isInputOrTextarea = target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable);
       if (isInputOrTextarea) {
@@ -514,104 +574,7 @@ export default function Canvas({
 
       const files = e.dataTransfer?.files;
       if (!files || files.length === 0) return;
-
-      const fileArray = Array.from(files);
-
-      // Payload Safe Guardrails: 10MB per file check
-      const maxSize = 10 * 1024 * 1024; // 10MB
-      for (const file of fileArray) {
-        if (file.size > maxSize) {
-          await confirm({
-            title: "Payload Limit Exceeded",
-            message: `File "${file.name}" (${formatBytes(file.size)}) exceeds the maximum size limit of 10MB. Operation aborted.`,
-            confirmLabel: "Understood",
-          });
-          return;
-        }
-      }
-
-      onUploadStart(`${fileArray.length} Assets`);
-      onUploadProgress(10);
-
-      try {
-        const catId = activeCategoryIdRef.current;
-        const uploadOne = (file: File): Promise<any> => {
-          return new Promise<any>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = async (event) => {
-              const resultStr = event.target?.result as string;
-              try {
-                if (file.type.startsWith("image/")) {
-                  const img = new Image();
-                  img.onload = async () => {
-                    try {
-                      const created = await createCard("IMAGE", resultStr, catId, file.name, {
-                        size: file.size,
-                        width: img.width,
-                        height: img.height,
-                        mimeType: file.type,
-                      });
-                      resolve(created);
-                    } catch (err) {
-                      reject(err);
-                    }
-                  };
-                  img.onerror = () => reject(new Error("Failed to load image element"));
-                  img.src = resultStr;
-                } else {
-                  const created = await createCard("FILE", resultStr, catId, file.name, {
-                    size: file.size,
-                    mimeType: file.type,
-                  });
-                  resolve(created);
-                }
-              } catch (err) {
-                reject(err);
-              }
-            };
-            reader.onerror = () => reject(new Error("File reading failed"));
-            reader.readAsDataURL(file);
-          });
-        };
-
-        // Upload sequentially so the server assigns `order` correctly
-        // (parallel uploads race on count()), and track per-file failures.
-        onUploadProgress(40);
-        const createdCards: any[] = [];
-        const failed: string[] = [];
-        for (let i = 0; i < fileArray.length; i++) {
-          try {
-            createdCards.push(await uploadOne(fileArray[i]));
-          } catch (err) {
-            console.error(`Failed to upload "${fileArray[i].name}":`, err);
-            failed.push(fileArray[i].name);
-          }
-          onUploadProgress(40 + Math.round(((i + 1) / fileArray.length) * 40));
-        }
-        onUploadProgress(80);
-
-        if (createdCards.length > 0) {
-          onCardsChange((prev) => [...prev, ...createdCards]);
-        }
-        onUploadProgress(100);
-
-        if (failed.length > 0) {
-          await confirm({
-            title: "Some Uploads Failed",
-            message: `${createdCards.length} saved, ${failed.length} failed: ${failed.join(", ")}`,
-            confirmLabel: "Close",
-          });
-        }
-      } catch (err) {
-        console.error("Error uploading dropped assets:", err);
-        await confirm({
-          title: "Upload Failed",
-          message: "An error occurred during file upload. Some assets might not have been saved.",
-          confirmLabel: "Close",
-        });
-      } finally {
-        onUploadEnd();
-      }
+      uploadFilesRef.current(Array.from(files), "Assets");
     };
 
     window.addEventListener("dragenter", handleDragEnter);
@@ -625,11 +588,11 @@ export default function Canvas({
       window.removeEventListener("dragleave", handleDragLeave);
       window.removeEventListener("drop", handleDrop);
     };
-  }, [onCardsChange, onUploadStart, onUploadProgress, onUploadEnd]);
+  }, []);
 
   // Clipboard Screenshot Paste Handler (Phase 5)
   useEffect(() => {
-    const handlePaste = async (e: ClipboardEvent) => {
+    const handlePaste = (e: ClipboardEvent) => {
       // Focus Exclusion check
       const activeEl = document.activeElement;
       if (activeEl && (
@@ -648,99 +611,17 @@ export default function Canvas({
       if (fileArray.length === 0) return;
 
       e.preventDefault();
-
-      // Payload Safe Guardrails: 10MB per file check
-      const maxSize = 10 * 1024 * 1024; // 10MB
-      for (const file of fileArray) {
-        if (file.size > maxSize) {
-          await confirm({
-            title: "Payload Limit Exceeded",
-            message: `Pasted screenshot "${file.name}" (${formatBytes(file.size)}) exceeds the maximum size limit of 10MB. Operation aborted.`,
-            confirmLabel: "Understood",
-          });
-          return;
-        }
-      }
-
-      onUploadStart(`${fileArray.length} Pasted Assets`);
-      onUploadProgress(20);
-
-      try {
-        const catId = activeCategoryIdRef.current;
-        const uploadOne = (file: File): Promise<any> => {
-          return new Promise<any>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = async (event) => {
-              const resultStr = event.target?.result as string;
-              try {
-                const img = new Image();
-                img.onload = async () => {
-                  try {
-                    const created = await createCard("IMAGE", resultStr, catId, `Pasted Image - ${new Date().toLocaleTimeString()}`, {
-                      size: file.size,
-                      width: img.width,
-                      height: img.height,
-                      mimeType: file.type,
-                    });
-                    resolve(created);
-                  } catch (err) {
-                    reject(err);
-                  }
-                };
-                img.onerror = () => reject(new Error("Failed to load image element"));
-                img.src = resultStr;
-              } catch (err) {
-                reject(err);
-              }
-            };
-            reader.onerror = () => reject(new Error("File reading failed"));
-            reader.readAsDataURL(file);
-          });
-        };
-
-        // Upload sequentially (correct `order`) and track per-file failures.
-        onUploadProgress(50);
-        const createdCards: any[] = [];
-        const failed: string[] = [];
-        for (let i = 0; i < fileArray.length; i++) {
-          try {
-            createdCards.push(await uploadOne(fileArray[i]));
-          } catch (err) {
-            console.error(`Failed to upload pasted "${fileArray[i].name}":`, err);
-            failed.push(fileArray[i].name);
-          }
-        }
-        onUploadProgress(80);
-
-        if (createdCards.length > 0) {
-          onCardsChange((prev) => [...prev, ...createdCards]);
-        }
-        onUploadProgress(100);
-
-        if (failed.length > 0) {
-          await confirm({
-            title: "Some Pastes Failed",
-            message: `${createdCards.length} saved, ${failed.length} failed.`,
-            confirmLabel: "Close",
-          });
-        }
-      } catch (err) {
-        console.error("Error uploading pasted assets:", err);
-        await confirm({
-          title: "Paste Upload Failed",
-          message: "An error occurred during paste upload.",
-          confirmLabel: "Close",
-        });
-      } finally {
-        onUploadEnd();
-      }
+      const stamp = new Date().toLocaleTimeString();
+      uploadFilesRef.current(fileArray, "Pasted Assets", (_f, i) =>
+        `Pasted Image - ${stamp}${fileArray.length > 1 ? ` (${i + 1})` : ""}`
+      );
     };
 
     window.addEventListener("paste", handlePaste);
     return () => {
       window.removeEventListener("paste", handlePaste);
     };
-  }, [onCardsChange, onUploadStart, onUploadProgress, onUploadEnd]);
+  }, []);
 
   const handleCreateCard = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -766,7 +647,7 @@ export default function Canvas({
         } catch {
           domain = content.trim();
         }
-        const faviconUrl = `/api/favicon?domain=${domain}&sz=64`;
+        const faviconUrl = `/api/favicon?domain=${encodeURIComponent(domain)}&sz=64`;
         
         // Pass null for Youtube URLs when user left title blank so server auto-fills channel name
         const isYoutubeUrl = /(?:youtube\.com\/(?:[^\/]+\/.+\/|(?:v|e(?:mbed)?)\/|.*[?&]v=)|youtu\.be\/)([^"&?\/\s]{11})/i.test(trimmedContent);
@@ -774,10 +655,10 @@ export default function Canvas({
           ? (title.trim() || null)
           : sanitizeTitle(title.trim() || null, content.trim());
 
-        created = await createCard("LINK", content.trim(), catId, effectiveTitle ?? undefined, {
+        created = unwrap(await createCard("LINK", content.trim(), catId, effectiveTitle ?? undefined, {
           domain,
           favicon: faviconUrl,
-        });
+        }));
       } else if (cardType === "CHECKLIST") {
         // Parse lines into item objects
         const rawLines = content.split("\n").filter((l) => l.trim().length > 0);
@@ -787,20 +668,20 @@ export default function Canvas({
           checked: /^-\s*\[[xX]\]/.test(line.trim()),
         }));
 
-        created = await createCard("CHECKLIST", content.trim(), catId, title.trim() || "Checklist", {
+        created = unwrap(await createCard("CHECKLIST", content.trim(), catId, title.trim() || "Checklist", {
           items: checklistItems,
-        });
+        }));
       } else if (cardType === "API_KEY") {
-        created = await createCard("API_KEY", content.trim(), catId, title.trim() || undefined);
+        created = unwrap(await createCard("API_KEY", content.trim(), catId, title.trim() || undefined));
       } else {
         // Plain text / snippet
-        created = await createCard("TEXT", content.trim(), catId, title.trim() || undefined);
+        created = unwrap(await createCard("TEXT", content.trim(), catId, title.trim() || undefined));
       }
 
       onCardsChange((prev) => [created, ...prev]);
       setTitle("");
       setContent("");
-      posthog.capture("card_created", { type: cardType });
+      analytics.capture("card_created", { type: effectiveType });
     } catch (err: any) {
       console.error("Error creating card:", err);
       await confirm({
@@ -952,8 +833,9 @@ export default function Canvas({
                     setIsRenameModalOpen(true);
                   }
                 }}
-                className="opacity-0 group-hover:opacity-100 p-1 hover:text-accent transition-all cursor-pointer text-muted-foreground"
+                className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 p-1 hover:text-accent transition-all cursor-pointer text-muted-foreground"
                 title="Rename Category"
+                aria-label="Rename category"
               >
                 <Pencil className="w-4 h-4 text-foreground hover:text-accent" />
               </button>
@@ -1050,6 +932,7 @@ export default function Canvas({
             }}
             className="h-10 bg-card hover:bg-muted text-foreground border-2 border-foreground shadow-[2px_2px_0px_0px_var(--foreground)] hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0px_0px_var(--foreground)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none px-3 flex items-center justify-center transition-all cursor-pointer font-bold select-none"
             title="Toggle Light/Dark Mode"
+            aria-label="Toggle light or dark mode"
           >
             {currentTheme.startsWith("dark-") ? (
               <Sun className="w-4 h-4 text-accent" />
