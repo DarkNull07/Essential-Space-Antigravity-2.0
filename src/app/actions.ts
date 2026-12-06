@@ -16,6 +16,7 @@ import {
   getStoredObject,
   isOwnPath,
   isStorageRef,
+  isStoredFile,
   parseDataUrl,
   pathToRef,
   refToPath,
@@ -407,7 +408,7 @@ export async function duplicateCard(cardId: string, targetCategoryId?: string | 
     await assertOwnsCategory(user.id, finalCategoryId);
 
     let content = originalCard.content;
-    if (isStorageRef(content)) {
+    if (isStoredFile(originalCard)) {
       const obj = await getStoredObject(refToPath(content));
       if (!obj) throw new UserError("The original file is missing.");
       await assertWithinQuota(user.id, obj.size);
@@ -447,7 +448,7 @@ export async function deleteCard(id: string) {
     where: { id, userId: user.id },
     select: { type: true, content: true },
   });
-  if (isStorageRef(deleted.content)) await removeObjects([refToPath(deleted.content)]);
+  if (isStoredFile(deleted)) await removeObjects([refToPath(deleted.content)]);
   return { id };
 }
 
