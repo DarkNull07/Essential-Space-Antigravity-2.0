@@ -10,6 +10,21 @@ import { encrypt, decrypt } from "@/lib/crypto";
 import { stripHashtags } from "@/lib/utils";
 import { isBlobType, toClientCard, type ClientCard } from "@/lib/queries";
 import {
+  StorageQuotaError,
+  allObjectPaths,
+  copyObject,
+  getStoredObject,
+  isOwnPath,
+  isStorageRef,
+  parseDataUrl,
+  pathToRef,
+  refToPath,
+  removeObjects,
+  storedBytes,
+  sweepOrphans,
+  uploadBytes,
+} from "@/lib/storage";
+import {
   CARD_TYPES,
   THEMES,
   MAX_CONTENT_CHARS,
@@ -98,21 +113,68 @@ async function assertOwnsCategory(userId: string, categoryId: string | null | un
   if (owned === 0) throw new UserError("Category not found or unauthorized");
 }
 
+// Card rows (notes, links, keys, legacy inline images) + files in Storage.
+// Same formula as public.es_storage_used() in the Storage SQL.
 async function userStorageBytes(userId: string): Promise<number> {
-  const rows = await prisma.$queryRaw<{ bytes: bigint | number | null }[]>`
-    SELECT COALESCE(SUM(
-      octet_length("content")
-      + COALESCE(octet_length("title"), 0)
-      + COALESCE(octet_length("metadata"::text), 0)
-    ), 0)::bigint AS bytes
-    FROM "Card" WHERE "userId" = ${userId}`;
-  return Number(rows[0]?.bytes ?? 0);
+  const [rows, stored] = await Promise.all([
+    prisma.$queryRaw<{ bytes: bigint | number | null }[]>`
+      SELECT COALESCE(SUM(
+        octet_length("content")
+        + COALESCE(octet_length("title"), 0)
+        + COALESCE(octet_length("metadata"::text), 0)
+      ), 0)::bigint AS bytes
+      FROM "Card" WHERE "userId" = ${userId}`,
+    storedBytes(userId),
+  ]);
+  return Number(rows[0]?.bytes ?? 0) + stored;
 }
 
-async function assertWithinQuota(userId: string, incomingChars: number) {
+const QUOTA_BYTES = STORAGE_QUOTA_MB * 1024 * 1024;
+const QUOTA_MESSAGE = `Storage limit reached (${STORAGE_QUOTA_MB} MB). Delete some images or files first.`;
+
+async function assertWithinQuota(userId: string, incomingBytes: number) {
   const used = await userStorageBytes(userId);
-  if (used + incomingChars > STORAGE_QUOTA_MB * 1024 * 1024) {
-    throw new UserError(`Storage limit reached (${STORAGE_QUOTA_MB} MB). Delete some images or files first.`);
+  if (used + incomingBytes > QUOTA_BYTES) throw new UserError(QUOTA_MESSAGE);
+}
+
+// Turn the content of an IMAGE/FILE card into a Storage reference.
+//  - `sb:<path>`: the browser already uploaded it; verify it is the caller's,
+//    exists, isn't used by another card, and fits the quota.
+//  - `data:` URL: small inline payload (edited text file, old backup) —
+//    upload it from here.
+// Size/type always come from Storage, never from client metadata.
+async function storeBlob(userId: string, content: string, metadata: any): Promise<{ content: string; metadata: any }> {
+  const base = metadata && typeof metadata === "object" ? metadata : {};
+
+  if (isStorageRef(content)) {
+    const path = refToPath(content);
+    if (!isOwnPath(userId, path)) throw new UserError("Invalid file reference");
+    const [obj, inUse] = await Promise.all([
+      getStoredObject(path),
+      prisma.card.count({ where: { userId, content } }),
+    ]);
+    if (!obj) throw new UserError("Upload not found. Please try again.");
+    if (inUse > 0) throw new UserError("Invalid file reference");
+    if ((await userStorageBytes(userId)) > QUOTA_BYTES) {
+      await removeObjects([path]);
+      throw new UserError(QUOTA_MESSAGE);
+    }
+    return { content, metadata: { ...base, size: obj.size, mimeType: obj.mimeType } };
+  }
+
+  assertBlobContent(content);
+  const parsed = parseDataUrl(content);
+  if (!parsed) throw new UserError("Invalid file data");
+  await assertWithinQuota(userId, parsed.bytes.byteLength);
+  try {
+    const path = await uploadBytes(userId, parsed.bytes, parsed.mimeType);
+    return {
+      content: pathToRef(path),
+      metadata: { ...base, size: parsed.bytes.byteLength, mimeType: parsed.mimeType },
+    };
+  } catch (err) {
+    if (err instanceof StorageQuotaError) throw new UserError(QUOTA_MESSAGE);
+    throw err;
   }
 }
 
@@ -272,13 +334,12 @@ export async function createCard(input: CreateCardInput): Promise<ActionResult<C
     let finalMetadata = cleanMetadata(metadata);
     let finalTitle = cleanTitle(title);
 
-    if (isBlobType(type)) {
-      assertBlobContent(content);
-      await assertWithinQuota(user.id, content.length);
-    }
     await assertOwnsCategory(user.id, categoryId);
 
-    const finalContent = type === "API_KEY" ? encrypt(content) : content;
+    let finalContent = type === "API_KEY" ? encrypt(content) : content;
+    if (isBlobType(type)) {
+      ({ content: finalContent, metadata: finalMetadata } = await storeBlob(user.id, content, finalMetadata));
+    }
 
     if (type === "LINK") {
       ({ title: finalTitle, metadata: finalMetadata } = await enrichYouTube(content, finalTitle, finalMetadata));
@@ -345,8 +406,19 @@ export async function duplicateCard(cardId: string, targetCategoryId?: string | 
       targetCategoryId !== undefined ? targetCategoryId : originalCard.categoryId;
     await assertOwnsCategory(user.id, finalCategoryId);
 
-    if (isBlobType(originalCard.type)) {
-      await assertWithinQuota(user.id, originalCard.content.length);
+    let content = originalCard.content;
+    if (isStorageRef(content)) {
+      const obj = await getStoredObject(refToPath(content));
+      if (!obj) throw new UserError("The original file is missing.");
+      await assertWithinQuota(user.id, obj.size);
+      try {
+        content = pathToRef(await copyObject(user.id, refToPath(content)));
+      } catch (err) {
+        if (err instanceof StorageQuotaError) throw new UserError(QUOTA_MESSAGE);
+        throw err;
+      }
+    } else if (isBlobType(originalCard.type)) {
+      await assertWithinQuota(user.id, content.length);
     }
 
     const count = await prisma.card.count({
@@ -356,7 +428,7 @@ export async function duplicateCard(cardId: string, targetCategoryId?: string | 
     const newCard = await prisma.card.create({
       data: {
         type: originalCard.type,
-        content: originalCard.content,
+        content,
         title: originalCard.title,
         metadata: originalCard.metadata ?? undefined,
         order: count,
@@ -371,7 +443,11 @@ export async function duplicateCard(cardId: string, targetCategoryId?: string | 
 
 export async function deleteCard(id: string) {
   const user = await getAuthUser();
-  await prisma.card.delete({ where: { id, userId: user.id } });
+  const deleted = await prisma.card.delete({
+    where: { id, userId: user.id },
+    select: { type: true, content: true },
+  });
+  if (isStorageRef(deleted.content)) await removeObjects([refToPath(deleted.content)]);
   return { id };
 }
 
@@ -387,24 +463,35 @@ export async function updateCard(id: string, patch: UpdateCardInput): Promise<Ac
 
     const existingCard = await prisma.card.findFirst({
       where: { id, userId: user.id },
-      select: { type: true },
+      select: { type: true, content: true },
     });
     if (!existingCard) {
       throw new UserError("Unauthorized or Card Not Found");
     }
+    let replacedObject: string | null = null;
 
     let finalContent: string | undefined = content;
     if (existingCard.type === "API_KEY") {
       // Blank or still-masked input means "keep the current key". Encrypting
       // the masked preview used to destroy the stored secret.
       finalContent = !content.trim() || content.includes("•") ? undefined : encrypt(content.trim());
-    } else if (isBlobType(existingCard.type)) {
-      finalContent = content.startsWith("data:") ? content : undefined;
-      if (finalContent) assertBlobContent(finalContent);
     }
 
     let finalTitle = title === undefined ? undefined : cleanTitle(title);
     let finalMetadata = metadata === undefined ? undefined : cleanMetadata(metadata);
+
+    if (isBlobType(existingCard.type)) {
+      // The client holds only the /api URL; new bytes arrive as a data URL
+      // (edited text file) or a fresh Storage reference.
+      if (content.startsWith("data:") || isStorageRef(content)) {
+        const stored = await storeBlob(user.id, content, finalMetadata);
+        finalContent = stored.content;
+        finalMetadata = stored.metadata;
+        if (isStorageRef(existingCard.content)) replacedObject = refToPath(existingCard.content);
+      } else {
+        finalContent = undefined;
+      }
+    }
 
     if (existingCard.type === "LINK") {
       const enriched = await enrichYouTube(content, finalTitle ?? null, finalMetadata);
@@ -422,6 +509,7 @@ export async function updateCard(id: string, patch: UpdateCardInput): Promise<Ac
         metadata: finalMetadata === undefined ? undefined : finalMetadata ?? undefined,
       },
     });
+    if (replacedObject) await removeObjects([replacedObject]);
 
     return toClientCard(updated);
   });
@@ -469,6 +557,9 @@ export async function getLiveStorageMetrics(): Promise<number> {
 export async function deleteUserAccount() {
   const user = await getAuthUser();
 
+  // Files first, while the session that owns them is still valid.
+  await removeObjects(await allObjectPaths(user.id));
+
   // Categories and cards cascade from the profile.
   await prisma.userProfile.deleteMany({ where: { id: user.id } });
 
@@ -496,8 +587,10 @@ export async function deleteUserAccount() {
 // ─── Backup: export / import ─────────────────────────────────────────────────
 
 // Full-fidelity backup. API keys stay encrypted (ciphertext only decrypts with
-// this deployment's API_KEY_ENCRYPTION_KEY); image/file bytes are included.
-// The client copy can't be used: keys are masked and blobs are URLs there.
+// this deployment's API_KEY_ENCRYPTION_KEY). Image/file cards come back as
+// `sb:` references; the browser downloads each one through
+// /api/cards/:id/content and inlines it as a data URL, so the backup is
+// self-contained without pushing every file through one action response.
 export async function exportUserData() {
   const user = await getAuthUser();
   const [categories, cards] = await Promise.all([
@@ -568,7 +661,7 @@ export async function importUserData(
       mode === "merge" ? await prisma.card.count({ where: { userId: user.id, categoryId: null } }) : 0;
 
     let skipped = 0;
-    let blobChars = 0;
+    let quotaHit = false;
     const cardRows: any[] = [];
     for (const card of payload.cards) {
       try {
@@ -587,9 +680,16 @@ export async function importUserData(
             content = encrypt(content); // never store imported keys in plaintext
           }
         }
+        let metadata = cleanMetadata(card.metadata);
         if (isBlobType(card.type)) {
-          assertBlobContent(content);
-          blobChars += content.length;
+          // The browser uploads backup files to Storage first and sends refs;
+          // small data URLs are still accepted and uploaded from here.
+          try {
+            ({ content, metadata } = await storeBlob(user.id, content, metadata));
+          } catch (err) {
+            if (err instanceof UserError && err.message === QUOTA_MESSAGE) quotaHit = true;
+            throw err;
+          }
         }
 
         const categoryId = card.categoryId ? idMap.get(String(card.categoryId)) ?? null : null;
@@ -599,7 +699,7 @@ export async function importUserData(
           type: card.type,
           content,
           title: cleanTitle(card.title),
-          metadata: cleanMetadata(card.metadata) ?? undefined,
+          metadata: metadata ?? undefined,
           order: categoryId ? order : order + inboxOffset,
           categoryId,
           userId: user.id,
@@ -609,12 +709,7 @@ export async function importUserData(
       }
     }
 
-    if (blobChars > 0) {
-      const used = mode === "replace" ? 0 : await userStorageBytes(user.id);
-      if (used + blobChars > STORAGE_QUOTA_MB * 1024 * 1024) {
-        throw new UserError(`Import would exceed the ${STORAGE_QUOTA_MB} MB storage limit.`);
-      }
-    }
+    if (quotaHit && cardRows.length === 0) throw new UserError(QUOTA_MESSAGE);
 
     // ── 2. Apply atomically: a failure leaves the existing workspace untouched. ──
     await prisma.$transaction([
@@ -628,6 +723,11 @@ export async function importUserData(
       prisma.category.createMany({ data: subRows }),
       prisma.card.createMany({ data: cardRows }),
     ]);
+
+    // Replace mode: files of the deleted cards are now unreferenced.
+    await sweepOrphans(user.id, mode === "replace" ? 0 : 60).catch((err) =>
+      console.error("[import] orphan sweep failed:", err),
+    );
 
     return {
       success: true,

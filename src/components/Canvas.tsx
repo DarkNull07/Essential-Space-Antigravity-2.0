@@ -24,7 +24,7 @@ import { restrictToWindowEdges } from "@dnd-kit/modifiers";
 import Card from "./Card";
 import { createCard, updateCardsOrder, updateUserTheme, deleteUserAccount, renameCategory, getLiveStorageMetrics, createCategory, importUserData, exportUserData } from "@/app/actions";
 import { unwrap } from "@/lib/action-result";
-import { prepareUpload } from "@/lib/upload";
+import { blobToDataUrl, dataUrlToBlob, prepareUpload, uploadToStorage } from "@/lib/upload";
 import { STORAGE_QUOTA_MB } from "@/lib/limits";
 import { createClient } from "@/lib/supabase/client";
 import { useConfirm } from "./ConfirmDialog";
@@ -89,6 +89,7 @@ interface CardType {
 
 interface CanvasProps {
   user: {
+    id: string;
     email: string;
     selectedTheme: string;
   };
@@ -296,6 +297,18 @@ export default function Canvas({
       // Fetched from the server: the client copy has masked API keys and only
       // URLs for images/files, so exporting it produced unrestorable backups.
       const data = await exportUserData();
+      // Image/file cards come back as Storage refs: download each one and
+      // inline it so the backup works on its own.
+      const blobCards = data.cards.filter((c) => c.content.startsWith("sb:"));
+      for (let i = 0; i < blobCards.length; i += 4) {
+        await Promise.all(
+          blobCards.slice(i, i + 4).map(async (c) => {
+            const res = await fetch(`/api/cards/${c.id}/content`);
+            if (!res.ok) throw new Error(`Could not download "${c.title || "file"}" (${res.status})`);
+            c.content = await blobToDataUrl(await res.blob());
+          })
+        );
+      }
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
@@ -336,6 +349,22 @@ export default function Canvas({
 
           const mode = choice === "confirm" || choice === true ? "merge" : choice === "secondary" ? "replace" : null;
           if (mode) {
+            // Upload backup images/files to Storage first so only small refs
+            // go through the server action (its body is capped at 4 MB).
+            if (Array.isArray(payload?.cards)) {
+              const blobCards = payload.cards.filter(
+                (c: any) => c && (c.type === "IMAGE" || c.type === "FILE") && typeof c.content === "string" && c.content.startsWith("data:")
+              );
+              for (let i = 0; i < blobCards.length; i++) {
+                const c = blobCards[i];
+                try {
+                  c.content = await uploadToStorage(user.id, dataUrlToBlob(c.content), c.title || "file");
+                } catch (err) {
+                  if (err instanceof Error && err.message.startsWith("Storage limit")) throw err;
+                  c.content = ""; // counted as skipped by the server
+                }
+              }
+            }
             const result = unwrap(await importUserData(payload, mode));
             setShowProfileMenu(false);
             if (result?.skipped) {
@@ -468,8 +497,9 @@ export default function Canvas({
   );
 
   // Shared upload pipeline for drag-and-drop and clipboard paste.
-  // Images are compressed client-side first; files are saved sequentially so
-  // the server assigns `order` correctly (parallel uploads race on count()).
+  // Images are compressed client-side first, then the bytes go straight to
+  // Supabase Storage and only the reference is sent to the server. Files are
+  // saved sequentially so the server assigns `order` correctly.
   const uploadFiles = async (
     files: File[],
     label: string,
@@ -487,8 +517,9 @@ export default function Canvas({
       const file = files[i];
       try {
         const prepared = await prepareUpload(file, nameFor?.(file, i));
+        const ref = await uploadToStorage(user.id, prepared.blob, prepared.name);
         const created = unwrap(
-          await createCard({ type: prepared.kind, content: prepared.dataUrl, categoryId: catId, title: prepared.name, metadata: prepared.metadata })
+          await createCard({ type: prepared.kind, content: ref, categoryId: catId, title: prepared.name, metadata: prepared.metadata })
         );
         createdCards.push(created);
       } catch (err) {

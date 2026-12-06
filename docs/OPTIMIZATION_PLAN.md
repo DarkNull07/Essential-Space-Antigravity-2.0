@@ -40,7 +40,7 @@ Items are in priority order. Status: ✅ done in this pass · 🟡 needs your ap
 | # | Finding | Fix |
 |---|---|---|
 | 18 | Every mutation calls `revalidatePath("/")` → server re-runs auth + both queries and ships the **entire** dataset back with each action response; the client then overwrites its optimistic state with it | Remove from actions (client state is already authoritative after each call) ✅ |
-| 19 | Image/file cards are stored as base64 data URLs and embedded in the page **twice** (SSR HTML + RSC payload). Page weight grows linearly with every image | Page payload now carries a URL (`/api/cards/:id/content`) instead of the bytes; images stream lazily with private caching ✅. Moving blobs to Supabase Storage ⏭ (future, needs bucket + migration) |
+| 19 | Image/file cards are stored as base64 data URLs and embedded in the page **twice** (SSR HTML + RSC payload). Page weight grows linearly with every image | Page payload now carries a URL (`/api/cards/:id/content`) instead of the bytes; images stream lazily with private caching ✅. Bytes moved to a private Supabase Storage bucket (PR #21): direct browser uploads up to 20 MB, RLS per-user folders, 50 MB quota ✅ |
 | 20 | `posthog-js` (~170 KB) initialised synchronously at module load on every page | Lazy-load after first idle; tiny wrapper queues calls ✅ |
 | 21 | Each inline link widget runs a `MutationObserver` for theme + re-fetches YouTube oEmbed on every mount | CSS `dark:` variants + in-memory oEmbed cache ✅ |
 | 22 | Auth: middleware + server components each call `auth.getUser()` (network round trip to Supabase Auth) | Use `auth.getClaims()` (verifies JWT locally when asymmetric signing keys are enabled; falls back safely) ✅ |
