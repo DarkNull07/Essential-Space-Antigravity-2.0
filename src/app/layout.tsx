@@ -64,7 +64,9 @@ export default async function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  const user = await getCurrentUser();
+  // Only used for the theme, so a database error must not take down the shell;
+  // the page itself reports it.
+  const user = await getCurrentUser().catch(() => null);
   const theme = user?.theme || user?.selectedTheme || "light-gold";
 
   return (

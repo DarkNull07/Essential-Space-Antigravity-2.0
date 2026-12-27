@@ -10,18 +10,23 @@ import { maskKey } from "./crypto";
 // Uses findUnique + create instead of upsert to avoid unnecessary write locks
 // on the hot path when the profile already exists (the common case).
 export const getCurrentUser = cache(async () => {
+  let authUser;
   try {
-    const { id, email } = await getAuthUser();
-    let profile = await prisma.userProfile.findUnique({ where: { email } });
-    if (!profile) {
-      profile = await prisma.userProfile.create({
-        data: { id, email, selectedTheme: "light-gold" },
-      });
-    }
-    return profile;
+    authUser = await getAuthUser();
   } catch {
-    return null;
+    return null; // not signed in
   }
+
+  // Database errors must propagate (error.tsx). Reporting them as "signed out"
+  // sent the visitor to /login, which sent them back here, in an endless loop.
+  const { id, email } = authUser;
+  let profile = await prisma.userProfile.findUnique({ where: { email } });
+  if (!profile) {
+    profile = await prisma.userProfile.create({
+      data: { id, email, selectedTheme: "light-gold" },
+    });
+  }
+  return profile;
 });
 
 // Get all categories for current user

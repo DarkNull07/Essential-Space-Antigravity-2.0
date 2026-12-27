@@ -1,7 +1,23 @@
 import { createServerClient } from "@supabase/ssr";
+import { isAuthRetryableFetchError } from "@supabase/supabase-js";
 import { NextResponse, type NextRequest } from "next/server";
+import { OUTAGE_HTML, OUTAGE_RETRY_SECONDS } from "@/lib/outage";
 
 export const runtime = 'nodejs';
+
+// With an expired session and Supabase unreachable, supabase-js keeps retrying
+// the token refresh for ~30 s, so every page looked frozen. Normal refreshes
+// take well under a second.
+const AUTH_TIMEOUT_MS = 8000;
+
+function outageResponse(isApi: boolean) {
+  const headers = { "Retry-After": String(OUTAGE_RETRY_SECONDS), "Cache-Control": "no-store" };
+  if (isApi) return NextResponse.json({ error: "Database unavailable" }, { status: 503, headers });
+  return new NextResponse(OUTAGE_HTML, {
+    status: 503,
+    headers: { ...headers, "Content-Type": "text/html; charset=utf-8" },
+  });
+}
 
 export async function middleware(request: NextRequest) {
   if (request.headers.has("x-middleware-subrequest")) {
@@ -45,6 +61,12 @@ export async function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
+  // ── Supabase keep-alive (Vercel Cron) ───────────────────────────────────
+  // Called without a session; the route does its own checks.
+  if (url.pathname.startsWith("/api/keepalive/")) {
+    return NextResponse.next();
+  }
+
   let response = NextResponse.next({
     request: {
       headers: request.headers,
@@ -71,8 +93,20 @@ export async function middleware(request: NextRequest) {
   // getClaims() verifies the JWT locally when the project uses asymmetric
   // signing keys (no Auth round trip) and refreshes the session if needed.
   // With legacy symmetric keys it falls back to a getUser()-style check.
-  const { data: claimsData } = await supabase.auth.getClaims();
-  const user = claimsData?.claims?.sub ? claimsData.claims : null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const result = await Promise.race([
+    supabase.auth.getClaims(),
+    new Promise<"timeout">((resolve) => {
+      timer = setTimeout(() => resolve("timeout"), AUTH_TIMEOUT_MS);
+    }),
+  ]).finally(() => clearTimeout(timer));
+
+  // Unreachable is not the same as signed out: keep the cookies and say so.
+  if (result === "timeout" || (result.error && isAuthRetryableFetchError(result.error))) {
+    console.error("[middleware] Supabase Auth unreachable");
+    return outageResponse(request.nextUrl.pathname.startsWith("/api"));
+  }
+  const user = result.data?.claims?.sub ? result.data.claims : null;
 
   const isLoginPage = request.nextUrl.pathname === "/login";
 

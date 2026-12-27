@@ -62,3 +62,11 @@ enum CardType {
   IMAGE
   FILE
 }
+
+// Heartbeats that keep the Supabase Free-plan project from being paused.
+// See src/app/api/keepalive/[slot]/route.ts.
+model KeepAlive {
+  id     Int      @id @default(autoincrement())
+  source String
+  at     DateTime @default(now())
+}
