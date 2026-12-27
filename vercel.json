@@ -1,4 +1,10 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "regions": ["sin1"]
+  "regions": ["sin1"],
+  "crons": [
+    { "path": "/api/keepalive/1", "schedule": "0 1 * * *" },
+    { "path": "/api/keepalive/2", "schedule": "0 7 * * *" },
+    { "path": "/api/keepalive/3", "schedule": "0 13 * * *" },
+    { "path": "/api/keepalive/4", "schedule": "0 19 * * *" }
+  ]
 }
